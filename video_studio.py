@@ -487,7 +487,21 @@ def render_video_studio(client, model, search_result=None, search_fn=None, regis
             st.warning(warning)
         for item in report.get("human_classifications", []):
             st.success("已分流：" + str(item.get("original", {}).get("claim", "")))
-        st.json(report)
+                with st.expander("📋 查看完整審核與證據紀錄", expanded=False):
+            st.caption(
+                "包含事實主張、官方證據、人工分類及系統驗證紀錄，"
+                "供進階審核與資料追溯使用。"
+            )
+            st.json(report, expanded=False)
+
+        st.download_button(
+            "⬇️ 下載完整審核報告（JSON）",
+            data=json.dumps(report, ensure_ascii=False, indent=2),
+            file_name="video_review_report.json",
+            mime="application/json",
+            key="download_complete_video_review",
+        )
+
         gate_ok = bool(st.session_state.get("video_gate_ok") and edited == draft and st.session_state.get("video_report_draft") == edited)
         if not gate_ok:
             st.session_state["video_review_checkbox"] = False
