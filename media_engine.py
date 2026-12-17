@@ -47,7 +47,13 @@ def frame(image, scene, out, demo, size=(720,1280)):
     from PIL import Image, ImageOps, ImageDraw, ImageFont
     im=ImageOps.fit(Image.open(image).convert('RGB'),(720,1280)); d=ImageDraw.Draw(im)
     import unicodedata
-    latin_candidates=[os.getenv('NEW_NEIGHBOR_VI_FONT',''), 'C:/Windows/Fonts/arial.ttf','C:/Windows/Fonts/segoeui.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+    latin_candidates = [
+        os.getenv('NEW_NEIGHBOR_VI_FONT', ''),
+        'C:/Windows/Fonts/arial.ttf',
+        'C:/Windows/Fonts/segoeui.ttf',
+        '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    ]
     latin_path=next((p for p in latin_candidates if p and Path(p).is_file()),None)
     if not latin_path: raise RuntimeError('找不到越南文字型，請設定 NEW_NEIGHBOR_VI_FONT')
     vi=ImageFont.truetype(latin_path,30); zh=ImageFont.truetype(font_path(),30); small=ImageFont.truetype(font_path(),22)
