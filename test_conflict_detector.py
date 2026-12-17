@@ -1,4 +1,4 @@
-from 期末.conflict_detector import compare_claims, detect_conflicts, format_conflict_report
+from conflict_detector import compare_claims, detect_conflicts, format_conflict_report
 
 
 def make_claim(

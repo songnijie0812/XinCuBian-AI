@@ -1,7 +1,7 @@
 import tempfile
 from pathlib import Path
 
-from 期末.search_integration import integrate_sources
+from search_integration import integrate_sources
 from source_registry import SourceRegistry
 
 

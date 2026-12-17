@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools.official_search import search_official
-from 期末.source_manager import classify_source, canonicalize_url
+from source_manager import classify_source, canonicalize_url
 from sqlite_source_registry import SQLiteSourceRegistry
 from conflict_detector import compare_claims
 from video_studio import render_video_studio
