@@ -1,39 +1,43 @@
-.env
-.venv/
-__pycache__/
-outputs/
-# 新厝邊 AI：本機資料與生成內容
-outputs/
-data/
-*.db
-*.db-journal
-*.sqlite
-*.sqlite3
-*.sqlite3-wal
-*.sqlite3-shm
-.env.*
-!.env.example
-review_snapshot.json
-original_review.json
-# Local project files
+﻿# Environment and secrets
 .env
 .env.*
 !.env.example
-.venv/
-__pycache__/
 .streamlit/secrets.toml
-outputs/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases and data
 data/
+outputs/
 *.db
 *.db-*
 *.sqlite*
-*.zip
+*.sqlite3*
+
+# Generated media and temporary files
 *.mp4
 *.wav
-*.docx
+*.zip
 *.bak
-regression_index.json
-regression_report.json
+*.docx
+
+# Local review snapshots and reports
 review_snapshot.json
 original_review.json
+regression_index.json
+regression_report.json
 video_diagnostics.json
+
+# Build files
+build/
+dist/
+*.egg-info/
+.coverage
+htmlcov/
