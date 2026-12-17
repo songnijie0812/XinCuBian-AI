@@ -6,7 +6,7 @@ import os
 import time
 from pathlib import Path
 from uuid import uuid4
-from character_memory import CharacterMemory, voice_map, import_project
+from character_memory import CharacterMemory, voice_map, import_project, read_cast_package
 
 CHARACTER_TYPES = {
     'AI 自動選擇': '依主題選擇合適的虛構角色。',
@@ -92,6 +92,25 @@ def render_visual_studio(client, model, base_dir, soul=""):
                     except Exception as e: st.error(str(e))
             if not history_cast:
                 st.info('目前沒有含角色參考圖的歷史作品。')
+        st.markdown('**跨裝置角色移轉（STEP 16.2）**')
+        st.caption('從本機下載角色 ZIP，再到雲端相同模式匯入。只轉移角色設定、參考圖與聲線；不轉移影片審核或使用紀錄。雲端重啟後資料可能消失，請保留 ZIP。')
+        uploaded=st.file_uploader('匯入角色 ZIP',type=['zip'],key='cast_zip_'+str(demo))
+        if uploaded is not None:
+            try:
+                payload=uploaded.getvalue()
+                meta,_=read_cast_package(payload)
+                if meta['demo'] is not demo:
+                    st.warning('角色包模式不符，請切換至'+('虛構故事測試' if meta['demo'] else '正式腳本')+'後再匯入。')
+                else:
+                    st.write('即將匯入：'+meta['name'])
+                    token=hashlib.sha256(payload).hexdigest()
+                    verified_zip=st.checkbox('確認為虛構角色且有權使用參考圖，不含真實人物肖像',key='cast_zip_consent_'+str(demo)+'_'+token)
+                    if st.button('匯入角色記憶（不呼叫 API）',disabled=not verified_zip,key='cast_zip_import_'+str(demo)):
+                        ident,created=memory.import_cast(payload,demo)
+                        s['cast_select_'+str(demo)]=ident
+                        st.success('已匯入角色記憶。' if created else '已有完全相同的角色，已選用既有記憶。')
+            except Exception as e:
+                st.error('角色包匯入失敗：'+str(e))
         rows=memory.list(demo); labels={r['id']:r['name']+'｜'+r['id'][:8] for r in rows}
         selected_cast=st.selectbox('本集使用角色',[None]+list(labels),format_func=lambda x:labels.get(x,'建立新角色'),key='cast_select_'+str(demo))
         cast=memory.get(selected_cast,demo) if selected_cast else None
@@ -99,6 +118,13 @@ def render_visual_studio(client, model, base_dir, soul=""):
             st.success('本集已選用：'+cast['name']+'｜'+cast['id'][:8])
             st.image(cast['image'],width=220); st.write(cast['description']); st.json(json.loads(cast['voices']))
             st.caption(f"已套用至 {memory.count(selected_cast)} 個新作品；角色外觀仍需人工確認。")
+            try:
+                package=memory.export_cast(selected_cast,demo)
+                st.download_button('⬇️ 匯出選定角色 ZIP（不呼叫 API）',package,
+                    'character_cast_'+selected_cast[:8]+'.zip','application/zip',
+                    key='cast_zip_export_'+str(demo))
+            except Exception as e:
+                st.warning('角色包無法匯出：'+str(e))
     if not demo and not approved(s):
         st.warning('正式腳本尚未通過證據閘門及人工確認。'); return
     script = st.text_area('虛構故事主題',DEMO,key='demo_story') if demo else s['video_script_draft']
