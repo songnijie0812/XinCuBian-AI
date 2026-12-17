@@ -1,0 +1,100 @@
+import os, subprocess, wave, math, hashlib, json
+from pathlib import Path
+
+def ffmpeg():
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+def run(args, timeout=120):
+    cmd=[ffmpeg(),'-hide_banner','-nostdin','-loglevel','error','-y',*map(str,args)]
+    try:
+        p=subprocess.run(cmd,capture_output=True,timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f'FFmpeg 超過 {timeout} 秒；圖片與配音仍保留。命令：{cmd!r}；日誌：{(e.stderr or b"").decode(errors="replace")[-1500:]}') from e
+    if p.returncode: raise RuntimeError(p.stderr.decode(errors='replace')[-2500:])
+
+def voice(client, text, speaker, path):
+    model=os.getenv('NEW_NEIGHBOR_TTS_MODEL','gpt-4o-mini-tts')
+    with client.audio.speech.with_streaming_response.create(model=model,voice=speaker,input=text,response_format='wav',instructions='Read exactly the supplied text, naturally, friendly and lively. Do not add words.') as r:
+        r.stream_to_file(path)
+
+def normalize_audio(path, target):
+    # Streaming WAV headers may contain placeholder sizes; count decoded samples instead.
+    cmd=[ffmpeg(),'-hide_banner','-nostdin','-loglevel','error','-i',str(path),'-map','0:a:0','-t','241','-ac','1','-ar','24000','-f','s16le','pipe:1']
+    result=subprocess.run(cmd,capture_output=True,timeout=30)
+    if result.returncode:
+        raise ValueError(f'音訊解碼失敗：{path.name}：{result.stderr.decode(errors="replace")[-1500:]}')
+    raw=result.stdout
+    seconds=len(raw)/48000
+    if not 0 < seconds <= 240 or len(raw)%2:
+        raise ValueError(f'實際音訊長度異常：{path.name}，{seconds:.2f} 秒')
+    with wave.open(str(target),'wb') as f:
+        f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000); f.writeframes(raw)
+    return seconds
+
+def duration(path):
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        return normalize_audio(Path(path),Path(tmp)/'decoded.wav')
+
+def font_path():
+    candidates=[os.getenv('NEW_NEIGHBOR_FONT',''), 'C:/Windows/Fonts/msjh.ttc','C:/Windows/Fonts/msjh.ttf','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc']
+    for p in candidates:
+        if p and Path(p).is_file(): return p
+    raise RuntimeError('找不到中文字型，請設定 NEW_NEIGHBOR_FONT 為中文字型路徑')
+
+def frame(image, scene, out, demo, size=(720,1280)):
+    from PIL import Image, ImageOps, ImageDraw, ImageFont
+    im=ImageOps.fit(Image.open(image).convert('RGB'),(720,1280)); d=ImageDraw.Draw(im)
+    import unicodedata
+    latin_candidates=[os.getenv('NEW_NEIGHBOR_VI_FONT',''), 'C:/Windows/Fonts/arial.ttf','C:/Windows/Fonts/segoeui.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+    latin_path=next((p for p in latin_candidates if p and Path(p).is_file()),None)
+    if not latin_path: raise RuntimeError('找不到越南文字型，請設定 NEW_NEIGHBOR_VI_FONT')
+    vi=ImageFont.truetype(latin_path,30); zh=ImageFont.truetype(font_path(),30); small=ImageFont.truetype(font_path(),22)
+    def wrap(text,font):
+        lines=[]; line=''
+        for word in unicodedata.normalize('NFC',text).split():
+            candidate=(line+' '+word).strip()
+            if d.textlength(candidate,font=font)<=650: line=candidate; continue
+            if line: lines.append(line); line=''
+            for ch in word:
+                if d.textlength(line+ch,font=font)>650: lines.append(line); line=''
+                line+=ch
+        if line: lines.append(line)
+        return [(line,font) for line in lines]
+    dialogue_font=zh if any('\u3400'<=c<='\u9fff' for c in scene['dialogue']) else vi
+    lines=wrap(scene['dialogue'],dialogue_font)+wrap(scene['zh'],zh); h=46*len(lines)+24
+    if h>650: raise ValueError('字幕過長，請縮短分鏡')
+    d.rectangle((0,1200-h,720,1200),fill=(20,24,24))
+    for i,(line,font) in enumerate(lines): d.text((360,1200-h+12+i*46),line,font=font,fill='white',anchor='mt')
+    d.rectangle((0,0,720,48),fill=(20,24,24)); d.text((360,24),('虛構測試｜' if demo else '人工確認稿｜')+'AI 生成語音與畫面',font=small,fill='white',anchor='mm'); im.resize(size).save(out)
+
+def compose(folder,plan,demo, mode="快速", progress=lambda *args: None):
+    size,fps,preset={"快速":((480,854),15,"ultrafast"),"標準":((720,1280),24,"veryfast"),"高畫質":((1080,1920),24,"fast")}[mode]
+    folder=Path(folder); clips=[]; timeline=[]; cursor=0
+    for s in plan['scenes']:
+        progress(f"編碼第 {s['id']} 幕",s['id']-1,len(plan['scenes']))
+        n=s['id']; wav=folder/f'voice_{n:02}.wav'; img=folder/f'scene_{n:02}.png'; still=folder/f'caption_{n:02}.png'; clip=folder/f'clip_{n:02}.mp4'
+        clean=folder/f'voice_{n:02}_normalized.wav'
+        audio_seconds=normalize_audio(wav,clean)
+        seconds=math.ceil(max(s['end']-s['start'],audio_seconds+.35)*fps)/fps
+        frame(img,s,still,demo,size)
+        if not math.isfinite(seconds) or not 0 < seconds <= 240:
+            raise ValueError(f'第 {n} 幕音訊或分鏡長度異常：{seconds} 秒')
+        tmp=clip.with_suffix('.tmp.mp4')
+        silent=clip.with_suffix('.silent.mp4')
+        tmp.unlink(missing_ok=True)
+        # Finite single-image input: no image demuxer loop or infinite audio filter.
+        run(['-framerate',str(fps),'-i',still,
+             '-vf',f'tpad=stop_mode=clone:stop_duration={seconds},fade=t=in:st=0:d=0.18,fade=t=out:st={seconds-.18}:d=0.18',
+             '-frames:v',str(round(seconds*fps)), '-an','-c:v','libx264',
+             '-preset',preset,'-threads','2','-filter_threads','1','-pix_fmt','yuv420p',silent])
+        run(['-i',silent,'-i',clean,'-map','0:v:0','-map','1:a:0',
+             '-c:v','copy','-af',f'apad=pad_dur={seconds}', '-t',str(seconds),
+             '-c:a','aac','-ar','48000','-ac','2',tmp])
+        silent.unlink(missing_ok=True)
+        tmp.replace(clip)
+        clips.append(clip); timeline.append({'id':n,'start':cursor,'end':cursor+seconds}); cursor+=seconds
+        progress(f'第 {n} 幕編碼完成',n,len(plan['scenes']))
+    listing=folder/'concat.txt'; listing.write_text('\n'.join("file '"+p.name+"'" for p in clips),encoding='utf-8')
+    progress('合併影片',len(clips),len(clips)); out=folder/'video.tmp.mp4'; run(['-f','concat','-safe','0','-i',listing,'-c','copy','-movflags','+faststart',out]); (folder/'actual_timeline.json').write_text(json.dumps(timeline,indent=2)); out.replace(folder/'video.mp4'); return folder/'video.mp4',cursor
