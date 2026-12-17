@@ -2,3 +2,5 @@
 streamlit>=1.40.0,<2.0.0
 openai>=1.68.0
 python-dotenv>=1.0.0,<2.0.0
+Pillow
+imageio-ffmpeg

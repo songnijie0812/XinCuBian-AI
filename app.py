@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from tools.official_search import search_official
-from source_manager import classify_source, canonicalize_url
+from 期末.source_manager import classify_source, canonicalize_url
 from sqlite_source_registry import SQLiteSourceRegistry
 from conflict_detector import compare_claims
 from video_studio import render_video_studio
@@ -38,7 +38,15 @@ load_dotenv(BASE_DIR / ".env")
 api_key = os.getenv("OPENAI_API_KEY")
 
 if not api_key:
-    st.error("找不到 API Key，請檢查 .env 檔案。")
+    try:
+        api_key = st.secrets.get("OPENAI_API_KEY", "")
+    except Exception:
+        api_key = ""
+
+api_key = str(api_key).strip()
+
+if not api_key:
+    st.error("找不到 API Key，請檢查雲端 Secrets 設定。")
     st.stop()
 
 client = OpenAI(api_key=api_key)
