@@ -1,2 +1,4 @@
 fonts-noto-cjk
 fonts-noto-core
+fonts-dejavu-core
+fontconfig

@@ -37,25 +37,59 @@ def duration(path):
     with tempfile.TemporaryDirectory() as tmp:
         return normalize_audio(Path(path),Path(tmp)/'decoded.wav')
 
+def _fontconfig_fonts(language):
+    """Ask Linux fontconfig for paths; Windows and minimal systems can skip."""
+    try:
+        r=subprocess.run(['fc-list',':lang='+language,'-f','%{file}\n'],
+                         capture_output=True,text=True,timeout=5,check=True)
+        return sorted(set(r.stdout.splitlines()))
+    except (OSError,subprocess.SubprocessError):
+        return []
+
 def font_path():
-    candidates=[os.getenv('NEW_NEIGHBOR_FONT',''), 'C:/Windows/Fonts/msjh.ttc','C:/Windows/Fonts/msjh.ttf','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc']
+    candidates=[os.getenv('NEW_NEIGHBOR_FONT',''), 'C:/Windows/Fonts/msjh.ttc',
+                'C:/Windows/Fonts/msjh.ttf','/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc']
     for p in candidates:
         if p and Path(p).is_file(): return p
-    raise RuntimeError('找不到中文字型，請設定 NEW_NEIGHBOR_FONT 為中文字型路徑')
+    for p in _fontconfig_fonts('zh-tw'):
+        if Path(p).is_file(): return p
+    raise RuntimeError('找不到中文字型，請確認 fonts-noto-cjk 已安裝或設定 NEW_NEIGHBOR_FONT')
 
-def frame(image, scene, out, demo, size=(720,1280)):
-    from PIL import Image, ImageOps, ImageDraw, ImageFont
-    im=ImageOps.fit(Image.open(image).convert('RGB'),(720,1280)); d=ImageDraw.Draw(im)
-    import unicodedata
-    latin_candidates = [
-        os.getenv('NEW_NEIGHBOR_VI_FONT', ''),
+def _supports_vietnamese(path):
+    # Compare rendered glyph masks against a deliberately unassigned code point.
+    from PIL import ImageFont
+    try:
+        f=ImageFont.truetype(str(path),30)
+        def glyph(c):
+            mask=f.getmask(c)
+            return mask.size, bytes(mask)
+        missing=glyph(chr(0x10FFFF))
+        chars='ĂăÂâĐđÊêÔôƠơƯưÀàÁáÃãÈèÉéÌìÍíÒòÓóÕõÙùÚúÝý'
+        chars+=''.join(chr(i) for i in range(0x1EA0,0x1EFA))
+        return all(glyph(c)!=missing and any(glyph(c)[1]) for c in chars)
+    except (OSError,ValueError):
+        return False
+
+def vietnamese_font_path():
+    candidates=[
+        os.getenv('NEW_NEIGHBOR_VI_FONT',''),
+        Path(__file__).resolve().parent/'fonts'/'DejaVuSans.ttf',
         'C:/Windows/Fonts/arial.ttf',
         'C:/Windows/Fonts/segoeui.ttf',
         '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
         '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
     ]
-    latin_path=next((p for p in latin_candidates if p and Path(p).is_file()),None)
-    if not latin_path: raise RuntimeError('找不到越南文字型，請設定 NEW_NEIGHBOR_VI_FONT')
+    for p in candidates:
+        if p and Path(p).is_file() and _supports_vietnamese(p): return str(p)
+    for p in _fontconfig_fonts('vi'):
+        if Path(p).is_file() and _supports_vietnamese(p): return p
+    raise RuntimeError('找不到可完整顯示越南語的字型，請確認專案 fonts/DejaVuSans.ttf 已上傳，或設定 NEW_NEIGHBOR_VI_FONT')
+
+def frame(image, scene, out, demo, size=(720,1280)):
+    from PIL import Image, ImageOps, ImageDraw, ImageFont
+    im=ImageOps.fit(Image.open(image).convert('RGB'),(720,1280)); d=ImageDraw.Draw(im)
+    import unicodedata
+    latin_path=vietnamese_font_path()
     vi=ImageFont.truetype(latin_path,30); zh=ImageFont.truetype(font_path(),30); small=ImageFont.truetype(font_path(),22)
     def wrap(text,font):
         lines=[]; line=''
