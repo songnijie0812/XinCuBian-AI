@@ -487,7 +487,7 @@ def render_video_studio(client, model, search_result=None, search_fn=None, regis
             st.warning(warning)
         for item in report.get("human_classifications", []):
             st.success("已分流：" + str(item.get("original", {}).get("claim", "")))
-                with st.expander("📋 查看完整審核與證據紀錄", expanded=False):
+        with st.expander("📋 查看完整審核與證據紀錄", expanded=False):
             st.caption(
                 "包含事實主張、官方證據、人工分類及系統驗證紀錄，"
                 "供進階審核與資料追溯使用。"
