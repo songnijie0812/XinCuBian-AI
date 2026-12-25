@@ -10,7 +10,7 @@ from agent_policy import brand_prompt,load_policy
 from agent_production import prepare,render,validate_run,validate_package,write_json
 from agent_reflection import lessons_prompt
 from agent_skill_manifest import load_skill_context
-from agent_dashboard_data import get_package,get_run,get_week_plan,local_file
+from agent_dashboard_data import get_package,get_run,get_week_plan,local_file,read_object
 
 
 def operator_allowed(enabled, configured_password, supplied_password):
@@ -96,7 +96,7 @@ def confirm_voices(base,*,operator=False,listened=False,brand_folder=DEFAULT_DIR
         return approve_voices(mapping,brand_folder,listened=True)
 
 
-def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,model="gpt-4.1-mini",brand_folder=DEFAULT_DIR,previous_package_id=None):
+def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,model="gpt-4.1-mini",brand_folder=DEFAULT_DIR,previous_package_id=None,review_note=None):
     authorized(operator,confirmed)
     base=Path(base)
     with exclusive_operation(base):
@@ -107,7 +107,7 @@ def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,mo
         budget=ResponseBudget(client,2 if previous_package_id else 3)
         previous=get_package(base,previous_package_id) if previous_package_id else None
         package=prepare(budget,model,(base/"soul.md").read_text(encoding="utf-8")+load_skill_context(),run,registry,
-                        brand_folder=brand_folder,memory=base/"data"/"agent_reflections",previous=previous)
+                        brand_folder=brand_folder,memory=base/"data"/"agent_reflections",previous=previous,review_note=review_note)
         folder=base/"data"/"agent_storyboards";folder.mkdir(parents=True,exist_ok=True)
         path=folder/(package["sha256"]+".json")
         write_json(path,package)
@@ -124,6 +124,10 @@ def render_reviewed(base,client,registry,package_id,*,operator=False,confirmed=F
         limit=bounded(limit,13)
     base=Path(base)
     with exclusive_operation(base):
+        for job_path in (base/"data"/"agent_jobs").glob("*.json"):
+            job=read_object(job_path)
+            if any(r.get("package_id")==package_id for r in job.get("human_rejections",[])):
+                raise PermissionError("此分鏡已遭人工退回，不得合成")
         package=get_package(base,package_id)
         content=validate_package(package,package_id)
         source_check(content,registry)
