@@ -108,6 +108,8 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
             if name in plan["voice_choices"]:
                 plan["voice_choices"][name] = voice_id
         check_brand_plan(plan, binding)
+        if any(scene["speaker"] not in binding["voices"] for scene in plan["scenes"]):
+            raise ValueError("正式品牌分鏡僅允許 Mai 或 Minh 說話")
         return plan
 
     if review_note is not None and (not isinstance(review_note,str) or not review_note.strip() or len(review_note)>1000 or previous is None):
@@ -172,7 +174,7 @@ zh（繁中對照）字串；每幕一位說話者；不得輸出證據核准報
 """,
             input="請輸出修正分鏡 JSON：" + json.dumps({
                 "original_script": run["draft"], "blocked_storyboard": old["plan"],
-                "previous_claims": failed, "human_review_note": review_note,
+                "previous_claims": failed, "human_review_note": review_note or old.get("human_revision", {}).get("note"),
                 "previous_errors": old.get("report", {}).get("validation_errors", []),
                 "official_evidence": excerpts, "duration": narrative_seconds}, ensure_ascii=False),
             text={"format": {"type": "json_object"}}, max_output_tokens=3500)
@@ -191,6 +193,8 @@ zh（繁中對照）字串；每幕一位說話者；不得輸出證據核准報
             "demo":False}
     if review_note:
         data["human_revision"] = {"previous_package_id":previous["sha256"],"note":review_note}
+    elif previous and previous["content"].get("human_revision"):
+        data["human_revision"] = previous["content"]["human_revision"]
     return {"content":data, "sha256":digest(data)}
 
 
@@ -215,7 +219,7 @@ def validate_package(package, approval):
     return data
 
 
-def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR, redo_voice=(), memory=None):
+def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR, redo_voice=(), memory=None, draft=False):
     from visual_studio import make_image
     from media_engine import duration, font_path, vietnamese_font_path, voice, ffmpeg
     from agent_cinema import compose
@@ -234,14 +238,16 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     from PIL import Image
     folder=Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    marker=folder/"approval.json"
+    marker=folder/("draft.json" if draft else "approval.json")
     if marker.exists() and load_json(marker).get("sha256")!=approval:
         raise ValueError("輸出資料夾屬於不同分鏡。")
     if not marker.exists() and any(folder.iterdir()):
         raise ValueError("輸出資料夾已有未綁定的檔案。")
-    write_json(marker, {"sha256":approval, "human_confirmed":True})
+    if (folder/("approval.json" if draft else "draft.json")).exists():
+        raise ValueError("待審草稿與人工核准輸出不可混用")
+    write_json(marker, {"sha256":approval, "human_confirmed":not draft})
     narrative_seconds=data.get("narrative_seconds",DURATION) if data.get("format")==2 else DURATION
-    write_json(folder/"storyboard.json", {"demo":False,"duration":narrative_seconds,**plan})
+    write_json(folder/"storyboard.json", {"demo":False,"draft":draft,"duration":narrative_seconds,**plan})
     # A retry may change the output: invalidate the old receipt before any work.
     (folder/"render_receipt.json").unlink(missing_ok=True)
     # Generate the optional still card before any paid media calls.
@@ -250,6 +256,14 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         (folder/name).unlink(missing_ok=True)
     if card:
         make_card(card,folder/"source_card.png")
+        if draft:
+            from PIL import ImageDraw, ImageFont
+            with Image.open(folder/"source_card.png") as original:
+                im=original.convert("RGB")
+            draw=ImageDraw.Draw(im)
+            draw.rectangle((0,0,720,46),fill=(30,30,30))
+            draw.text((360,23),"待審草稿・勿發布",font=ImageFont.truetype(font_path(),24),fill="white",anchor="mm")
+            im.save(folder/"source_card.png")
         write_json(folder/"source_card.json",card)
     used=0
     def charge():
@@ -295,7 +309,7 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         temp.replace(path)
     # Old approvals did not include the new embedded end card. Keep their video unchanged.
     embed_card=bool(card and data.get("format")==2)
-    output, seconds=compose(folder,plan,False,mode,source_card=folder/"source_card.png" if embed_card else None)
+    output, seconds=compose(folder,plan,False,mode,source_card=folder/"source_card.png" if embed_card else None,draft=draft)
     quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"),target_seconds=DURATION,
                          source_card_seconds=SOURCE_CARD_SECONDS if embed_card else 0)
     write_json(folder/"quality_report.json",quality)
@@ -307,9 +321,9 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
              "source_manifest_sha256":file_digest(folder/"source_card.json") if card else None,
              "api_calls_this_run":used,"published":False,
              "brand_reference_sha256":binding["image_sha256"],
-             "ready_for_upload":False,"status":"awaiting_final_video_review"}
+             "ready_for_upload":False,"human_confirmed":not draft,"status":"draft_video_ready" if draft else "awaiting_final_video_review"}
     write_json(folder/"render_receipt.json",receipt)
-    if memory is not None:
+    if memory is not None and not draft:
         remember(folder,memory=memory)
     return output,receipt
 
