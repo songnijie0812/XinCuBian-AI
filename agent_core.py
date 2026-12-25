@@ -84,11 +84,33 @@ class Planner:
 只回傳 JSON object：{"action": "技能名稱", "value": "所需參數", "purpose": "一句簡短任務目的"}。
 purpose 僅為公開操作摘要，不需要輸出思考過程。
 """,
-            input=json.dumps({"goal": goal, "available": {a:ACTIONS[a] for a in allowed},
+            input=json.dumps({"response_format": "Return one JSON object.", "goal": goal, "available": {a:ACTIONS[a] for a in allowed},
                               "state":state.summary(), "recent_topics":history}, ensure_ascii=False),
             text={"format":{"type":"json_object"}}, max_output_tokens=500,
         )
         return json.loads(response.output_text)
+
+
+def safe_error_summary(exc):
+    """Public diagnostics without logging arbitrary exception text or credentials."""
+    label = type(exc).__name__
+    status = getattr(exc, "status_code", None)
+    if type(status) is int and 400 <= status <= 599:
+        label += f" (HTTP {status})"
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        details = body.get("error", body)
+        if isinstance(details, dict):
+            message = details.get("message")
+            if isinstance(message, str) and "json" in message.lower() and "input" in message.lower() and "word" in message.lower():
+                label += "；JSON 模式要求輸入包含 JSON 字樣"
+            param = details.get("param")
+            if param in ("input", "text.format", "text.format.type", "model", "max_output_tokens", "tools"):
+                label += "；參數：" + param
+            code = details.get("code")
+            if code in ("invalid_request_error", "invalid_value", "unsupported_value", "model_not_found", "insufficient_quota", "rate_limit_exceeded"):
+                label += "；原因碼：" + code
+    return label
 
 
 class Agent:
@@ -157,7 +179,7 @@ class Agent:
             except Exception as exc:
                 # 不記錄完整例外訊息，以免 API 金鑰或其他敏感資訊進入紀錄。
                 s.status = "error"
-                self.event(s, str(action), "操作中止：" + type(exc).__name__, purpose)
+                self.event(s, str(action), "操作中止：" + safe_error_summary(exc), purpose)
                 break
         if s.status == "running":
             s.status = "step_limit"

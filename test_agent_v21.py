@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from agent_core import Agent, Planner, ResponseBudget, save_run, recent_topics
+from agent_core import Agent, Planner, ResponseBudget, save_run, recent_topics, safe_error_summary
 from agent_cli import DemoPlanner, DemoSkills
 from agent_tools import ExistingSkills
 
@@ -87,12 +87,23 @@ class Tests(unittest.TestCase):
     def test_planner_json_contract(self):
         captured=[]
         def create(**kwargs):
+            self.assertIn("json", kwargs["input"].lower())
             captured.append(json.loads(kwargs["input"]))
             return SimpleNamespace(output_text='{"action":"defer","value":"fixture","purpose":"test"}')
         client=SimpleNamespace(responses=SimpleNamespace(create=create))
         s=Agent(Planner(client,"mock","fixture soul"), FakeSkills()).run()
         self.assertEqual(s.status,"deferred")
         self.assertNotIn("screen",captured[0]["available"])
+
+    def test_safe_error_diagnostic(self):
+        exc=RuntimeError("secret-example-credential")
+        exc.status_code=400
+        exc.body={"message":"input must contain the word JSON", "param":"input", "code":"invalid_value"}
+        result=safe_error_summary(exc)
+        self.assertIn("HTTP 400",result)
+        self.assertIn("JSON",result)
+        self.assertIn("參數：input",result)
+        self.assertNotIn("secret-example-credential",result)
 
     def test_real_gate_rejects_unknown_evidence_alias(self):
         source={"url":"https://fixture.gov.tw/test"}

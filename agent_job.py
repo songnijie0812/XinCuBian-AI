@@ -103,7 +103,7 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             try:
                 validate_run(run)
             except (ValueError,TypeError,KeyError):
-                mark("draft_blocked","自主腳本未通過初篩；保留紀錄，不進入製作")
+                mark("draft_blocked", "規劃或工具執行失敗；保留執行紀錄，不進入製作" if run.get("status")=="error" else "自主腳本未通過初篩；保留紀錄，不進入製作")
                 return job
             if not job.get("package_id"):
                 if offline:
