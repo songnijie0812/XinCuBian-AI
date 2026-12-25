@@ -135,3 +135,26 @@ def render_reviewed(base,client,registry,package_id,*,operator=False,confirmed=F
                       base/"outputs"/"agent_reviewed"/package_id[:16],
                       max_calls=0 if offline else limit,mode=mode,brand_folder=brand_folder,
                       log=on_event,memory=base/"data"/"agent_reflections")
+
+
+def render_draft(base,client,registry,package_id,*,operator=False,confirmed=False,
+                 limit=13,offline=False,mode="快速",brand_folder=DEFAULT_DIR,on_event=print):
+    """Render an explicitly watermarked local review copy, never a human-approved output."""
+    authorized(operator,confirmed)
+    if not offline:
+        limit=bounded(limit,13)
+    base=Path(base)
+    with exclusive_operation(base):
+        for job_path in (base/"data"/"agent_jobs").glob("*.json"):
+            job=read_object(job_path)
+            if any(r.get("package_id")==package_id for r in job.get("human_rejections",[])):
+                raise PermissionError("此分鏡已遭人工退回")
+        package=get_package(base,package_id)
+        content=validate_package(package,package_id)
+        source_check(content,registry)
+        if any(scene["speaker"] not in content["brand"]["voices"] for scene in content["plan"]["scenes"]):
+            raise ValueError("待審草稿僅支援固定品牌聲線")
+        return render(None if offline else client,package,package_id,
+                      base/"outputs"/"agent_drafts"/package_id,
+                      max_calls=0 if offline else limit,mode=mode,brand_folder=brand_folder,
+                      log=on_event,draft=True)
