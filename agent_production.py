@@ -13,7 +13,7 @@ from pathlib import Path
 from agent_core import ResponseBudget
 from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
-from agent_cinema import scene_direction, DIRECTOR_PROMPT, SOURCE_CARD_SECONDS
+from agent_cinema import scene_direction, DIRECTOR_PROMPT, SOURCE_CARD_SECONDS, BEATS, SHOT_TYPES, MOTIONS
 from agent_quality import inspect_plan
 from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
 from agent_sources_card import select_source, make_card
@@ -99,8 +99,41 @@ def target_duration(report):
     return 60 if len(claims) >= 4 else 45
 
 
+def request_brand_storyboard(client, model, soul, draft, narrative_seconds, brand, memory, retry=False):
+    """Build an autonomous storyboard, not the legacy web UI's verbatim converter."""
+    fields = {key: {"type": "string"} for key in ("visual", "dialogue", "zh")}
+    for key, values in (("speaker", ("Mai", "Minh")), ("beat", BEATS),
+                        ("shot", SHOT_TYPES), ("motion", MOTIONS)):
+        fields[key] = {"type": "string", "enum": list(values)}
+    schema = {"type": "object", "properties": {"scenes": {
+        "type": "array", "items": {"type": "object", "properties": fields,
+        "required": list(fields), "additionalProperties": False}}},
+        "required": ["scenes"], "additionalProperties": False}
+    instructions = soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + """
+將初篩腳本轉成 4～6 幕（優先 6 幕）的精簡雙語情境短劇，不是逐字搬運原稿格式。
+若原稿幕數較多，合併相鄰情境；若原稿有其他說話者，由 Mai 或 Minh 轉述。
+保留原稿已查證的事實、適用範圍、限制與條件，不新增事實，不把不確定變成肯定。
+一幕只有一位說話者（Mai 或 Minh），dialogue 僅越南語、zh 為等義繁中字幕。
+visual 最多 1200 字，dialogue 最多 260 字，zh 最多 120 字。不要把整份腳本塞入一幕。
+角色外觀及聲線由宿主固定，不需要模型重述。只回傳符合指定結構的分鏡。
+"""
+    if retry:
+        instructions += "\n前一次分鏡格式未通過。請確保只有 4～6 幕、每幕有非空字串欄位、固定說話者及有效導演欄位，且符合字數上限。不得刪除重要事實或改變原意。"
+    response = client.responses.create(
+        model=model, instructions=instructions,
+        input=json.dumps({"screened_script": draft, "narrative_seconds": narrative_seconds},
+                         ensure_ascii=False),
+        text={"format": {"type": "json_schema", "name": "brand_storyboard",
+                         "strict": True, "schema": schema}}, max_output_tokens=6500)
+    raw = json.loads(response.output_text)
+    if not isinstance(raw, dict):
+        raise ValueError("分鏡格式不正確")
+    # The pinned cast is trusted local configuration, not model-generated metadata.
+    raw["characters"] = brand["description"]
+    return raw
+
+
 def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, memory=DEFAULT_MEMORY, previous=None, review_note=None):
-    from visual_studio import create_plan
     from video_gate import diagnose_sources, screen_script
     validate_run(run)
     binding, _ = approved_reference(brand_folder)
@@ -130,17 +163,9 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
         # At most two plan calls plus one independent evidence screen.
         for attempt in range(2):
             try:
-                raw_plan = create_plan(
-                    client, model, run["draft"], narrative_seconds, False,
-                    soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + "\n"
-                    "輸出 4–6 幕，每幕一位說話者；品牌角色名稱必須精確為 Mai 或 Minh，不附中文或括號。"
-                    "visual 最多 1200 字，dialogue 最多 260 字，zh 最多 120 字。"
-                    "若無法提供合法 beat、shot、motion，省略該欄位，由程式填入預設值。"
-                    "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
-                    "保持原腳本已查證的事實與適用條件。"
-                    + ("前一次分鏡格式未通過，重新輸出完整合規 JSON，不得刪除事實或修改原意。" if attempt else ""),
-                    cast={"id": brand["id"], "description": brand["description"],
-                          "voices": json.dumps(binding["voices"])},
+                raw_plan = request_brand_storyboard(
+                    client, model, soul, run["draft"], narrative_seconds, brand, memory,
+                    retry=bool(attempt),
                 )
                 plan = finalize_plan(raw_plan)
                 break
