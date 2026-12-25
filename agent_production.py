@@ -70,6 +70,8 @@ def safe_plan(plan, narrative_seconds=DURATION):
         raise ValueError("分鏡時間設定不合法")
     clean = {"characters":plan.get("characters"), "scenes":[]}
     raw_scenes=plan.get("scenes", [])
+    if not isinstance(raw_scenes,list) or not 4 <= len(raw_scenes) <= 6:
+        raise ValueError("需要 4～6 幕")
     for i,s in enumerate(raw_scenes):
         if not isinstance(s,dict):
             raise ValueError("分鏡格式不正確")
@@ -100,15 +102,37 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
     if {s["url"] for s in eligible}!={s["url"] for s in run["sources"]}:
         raise ValueError("來源資格已變更，請重新查證。")
     narrative_seconds = DURATION-SOURCE_CARD_SECONDS if select_source(run["report"],run["sources"],run["evidence"]) else DURATION
+    def finalize_plan(raw_plan):
+        plan = safe_plan(raw_plan, narrative_seconds)
+        for name, voice_id in binding["voices"].items():
+            if name in plan["voice_choices"]:
+                plan["voice_choices"][name] = voice_id
+        check_brand_plan(plan, binding)
+        return plan
+
     if previous is None:
-        raw_plan = create_plan(
-        client, model, run["draft"], narrative_seconds, False,
-        soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + "\n"
-        "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
-        "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
-        cast={"id": brand["id"], "description": brand["description"],
-              "voices": json.dumps(binding["voices"])},
-        )
+        # Retry model formatting once, not source integrity or review failures.
+        # At most two plan calls plus one independent evidence screen.
+        for attempt in range(2):
+            try:
+                raw_plan = create_plan(
+                    client, model, run["draft"], narrative_seconds, False,
+                    soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + "\n"
+                    "輸出 4–6 幕，每幕一位說話者；品牌角色名稱必須精確為 Mai 或 Minh，不附中文或括號。"
+                    "visual 最多 1200 字，dialogue 最多 260 字，zh 最多 120 字。"
+                    "若無法提供合法 beat、shot、motion，省略該欄位，由程式填入預設值。"
+                    "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
+                    "保持原腳本已查證的事實與適用條件。"
+                    + ("前一次分鏡格式未通過，重新輸出完整合規 JSON，不得刪除事實或修改原意。" if attempt else ""),
+                    cast={"id": brand["id"], "description": brand["description"],
+                          "voices": json.dumps(binding["voices"])},
+                )
+                plan = finalize_plan(raw_plan)
+                break
+            except (ValueError, TypeError) as exc:
+                # Do not retry external errors or expose model-generated data.
+                if attempt:
+                    raise
     else:
         # Re-plan only the blocked storyboard. Neither reuse nor edit its review.
         from evidence_engine import build_index
@@ -152,11 +176,7 @@ zh（繁中對照）字串；每幕一位說話者；不得輸出證據核准報
             raise ValueError("修正分鏡格式無效")
         if brand["description"] not in raw_plan["characters"]:
             raw_plan["characters"] = brand["description"] + "。" + raw_plan["characters"]
-    plan = safe_plan(raw_plan, narrative_seconds)
-    for name, voice_id in binding["voices"].items():
-        if name in plan["voice_choices"]:
-            plan["voice_choices"][name] = voice_id
-    check_brand_plan(plan, binding)
+        plan = finalize_plan(raw_plan)
     # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
     card=select_source(report,run["sources"],run["evidence"]) if ok else None

@@ -113,6 +113,27 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(old["status"],"blocked")
             validate_package(result,result["sha256"])
 
+    def test_initial_format_retry_rescreens_once(self):
+        from types import SimpleNamespace
+        from agent_core import ResponseBudget
+        template=fixture(with_card=True)["content"]
+        draft="original fixture draft"
+        run={**template,"run_id":"a"*12,"topic":"fixture","draft":draft,
+             "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
+        responses=iter([{"characters":"fixture","scenes":[]},template["plan"]])
+        calls=[]
+        def create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text=json.dumps(next(responses),ensure_ascii=False))
+        budget=ResponseBudget(SimpleNamespace(responses=SimpleNamespace(create=create)),3)
+        with patch("agent_production.approved_reference",return_value=(template["brand"],b"")),patch("video_gate.diagnose_sources",return_value=(run["sources"],[])),patch("video_gate.screen_script",return_value=(template["report"],True)) as screen:
+            result=prepare(budget,"mock","fixture soul",run,None)
+            self.assertEqual(len(calls),2)
+            self.assertIn("前一次分鏡格式未通過",calls[1]["instructions"])
+            screen.assert_called_once()
+            self.assertEqual(result["content"]["status"],"awaiting_human_review")
+            validate_package(result,result["sha256"])
+
     def test_voice_choices(self):
         plan=fixture()["content"]["plan"]
         plan["voice_choices"]={"Mai":"unknown"}

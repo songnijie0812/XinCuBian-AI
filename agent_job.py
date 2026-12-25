@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import traceback
 from uuid import uuid4
 
 from agent_core import GOAL
@@ -16,6 +17,17 @@ from agent_dashboard_data import get_run, get_package, inspect_output, read_obje
 from agent_production import validate_run, validate_package, write_json, file_digest
 
 JOB_ID=re.compile(r"[a-f0-9]{12}")
+
+
+def error_location(exc):
+    # Report only known local code names and line numbers, not arbitrary exception text.
+    allowed={"agent_job.py","agent_dashboard_actions.py","agent_production.py","visual_studio.py",
+             "agent_brand.py","agent_cinema.py","agent_sources_card.py","agent_skill_manifest.py","video_gate.py"}
+    frames=[f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name in allowed]
+    if frames:
+        f=frames[-1]
+        return f"{type(exc).__name__} / {Path(f.filename).name}:{f.lineno} ({f.name})"
+    return type(exc).__name__
 
 
 def now():
@@ -113,7 +125,7 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
                 except ValueError:
                     mark("waiting_voice","需要實際試聽並確認品牌聲線，再繼續此任務")
                     return job
-                mark("preparing","自主轉換分鏡並再次查證（最多 2 次 GPT 呼叫）")
+                mark("preparing","自主轉換分鏡並再次查證（含一次格式重試，最多 3 次 GPT 呼叫）")
                 path,_=prepare_live(base,client,registry,job["run_id"],operator=True,confirmed=True,
                                     model=model,brand_folder=brand_folder)
                 job["package_id"]=path.stem
@@ -157,8 +169,9 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             job["video_sha256"]=receipt["sha256"]
             mark("finished","完成本機 MP4；仍待人工最終看片")
             return job
-        except (PermissionError,ValueError):
-            # Preserve checkpoint IDs so an explicit retry does not redo previous stages.
+        except (PermissionError,ValueError) as exc:
+            # Preserve approval state and checkpoint IDs; safe diagnostic for explicit retry.
+            checkpoint(base,job,job["stage"],"操作停止："+error_location(exc))
             raise
         except Exception as exc:
             mark("interrupted","操作中斷："+type(exc).__name__+"；保留已完成素材與任務紀錄")
@@ -208,7 +221,7 @@ def main():
         print(json.dumps({"job_id":result["job_id"],"stage":result["stage"],"package_id":result.get("package_id")},ensure_ascii=False))
         return 0 if result["stage"] in ("finished","awaiting_review","waiting_voice") else 2
     except (ValueError,PermissionError,OSError,KeyError) as exc:
-        print("任務停止："+type(exc).__name__+"；請查看任務紀錄及審核條件。")
+        print("任務停止："+error_location(exc)+"；請查看任務紀錄及審核條件。")
         return 2
 
 

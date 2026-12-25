@@ -110,6 +110,19 @@ class JobTests(unittest.TestCase):
                 self.assertEqual(repair.call_count,3)
                 render.assert_not_called()
 
+    def test_valueerror_checkpoint_does_not_leak_or_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            with patch("agent_job.run_live",return_value=path),patch("agent_job.approved_reference"),patch("agent_job.prepare_live",side_effect=ValueError("private-example")):
+                with self.assertRaises(ValueError):
+                    advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+            result=load_job(base,job["job_id"])
+            self.assertEqual(result["run_id"],path.stem)
+            self.assertEqual(result["stage"],"preparing")
+            self.assertIn("ValueError",result["events"][-1]["message"])
+            self.assertNotIn("private-example",result["events"][-1]["message"])
+
     def test_interrupted_stage_retries_without_replanning(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);job=new_job(base,"fixture")

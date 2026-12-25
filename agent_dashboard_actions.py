@@ -104,7 +104,7 @@ def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,mo
         validate_run(run)
         source_check(run,registry)
         approved_reference(brand_folder)
-        budget=ResponseBudget(client,2)
+        budget=ResponseBudget(client,2 if previous_package_id else 3)
         previous=get_package(base,previous_package_id) if previous_package_id else None
         package=prepare(budget,model,(base/"soul.md").read_text(encoding="utf-8")+load_skill_context(),run,registry,
                         brand_folder=brand_folder,memory=base/"data"/"agent_reflections",previous=previous)
