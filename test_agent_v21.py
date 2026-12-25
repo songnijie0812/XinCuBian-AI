@@ -74,6 +74,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.events[0]["action"],"rejected")
         self.assertEqual(s.status,"deferred")
 
+    def test_topic_history_normalizes_typography(self):
+        s=Agent(Decisions([("select_topic","ＡＢＣ，生活"),("defer","stop")]),FakeSkills()).run(history=["abc 生活"])
+        self.assertEqual(s.events[0]["action"],"rejected")
+        self.assertEqual(s.topic,"")
+
     def test_budget(self):
         calls=[]
         client=SimpleNamespace(responses=SimpleNamespace(create=lambda **kw:calls.append(kw)))
