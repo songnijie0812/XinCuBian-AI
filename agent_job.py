@@ -12,7 +12,7 @@ from uuid import uuid4
 from agent_core import GOAL
 from agent_policy import BASE
 from agent_brand import DEFAULT_DIR, approved_reference
-from agent_dashboard_actions import run_live, prepare_live, render_reviewed, bounded
+from agent_dashboard_actions import run_live, prepare_live, render_reviewed, render_draft, bounded
 from agent_dashboard_data import get_run, get_package, inspect_output, read_object
 from agent_production import validate_run, validate_package, write_json, file_digest
 
@@ -80,11 +80,13 @@ def job_lock(base,job_id):
 
 
 def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=False,
-            approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,review_note=None,
+            approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,review_note=None,draft=False,
             model="gpt-4.1-mini",mode="快速",brand_folder=DEFAULT_DIR,on_event=print):
     """Run only missing stages; final storyboard must be reviewed before rendering."""
     if confirmed is not True or (live is True)==(offline is True):
         raise PermissionError("須明確選擇本次正式操作或離線重編碼")
+    if draft and approval:
+        raise PermissionError("草稿與核准模式不可混用")
     if live:
         bounded(limit,18);bounded(media_limit,13)
     base=Path(base)
@@ -134,7 +136,7 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             if package["content"].get("run_id")!=job["run_id"]:
                 raise ValueError("分鏡不屬於此任務")
             if review_note is not None:
-                if approval or not live or job["stage"]!="awaiting_review" or not review_note.strip() or len(review_note)>1000:
+                if approval or not live or job["stage"] not in ("awaiting_review","draft_ready") or not review_note.strip() or len(review_note)>1000:
                     raise ValueError("僅可退回待人工審核分鏡，須提供理由，不得同時核准")
                 validate_package(package,job["package_id"])
                 old_id=job["package_id"]
@@ -178,6 +180,21 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             except (ValueError,TypeError,KeyError):
                 mark("blocked","分鏡完整性或查證驗證未通過；停止生成影音")
                 return job
+            if draft:
+                folder=base/"outputs"/"agent_drafts"/job["package_id"]
+                receipt_path=folder/"render_receipt.json"
+                if job["stage"]=="draft_ready" and receipt_path.is_file():
+                    receipt=read_object(receipt_path)
+                    if (receipt.get("status")=="draft_video_ready" and receipt.get("human_confirmed") is False
+                        and receipt.get("storyboard_sha256")==job["package_id"] and receipt.get("sha256")==job.get("draft_video_sha256")
+                        and file_digest(folder/"video.mp4")==receipt["sha256"] and file_digest(folder/"quality_report.json")==receipt.get("quality_sha256")):
+                        on_event("草稿已存在："+str(folder/"video.mp4")); return job
+                mark("draft_rendering","自主生成待審影音，不記為人工核准")
+                output,receipt=render_draft(base,client,registry,job["package_id"],operator=True,confirmed=True,
+                    limit=media_limit,offline=offline,mode=mode,brand_folder=brand_folder,on_event=on_event)
+                job["draft_video_sha256"]=receipt["sha256"]
+                mark("draft_ready","待審影片完成："+str(output))
+                return job
             if not approval:
                 mark("awaiting_review","等待人工核對事實、翻譯與風險；核對碼："+job["package_id"])
                 return job
@@ -215,6 +232,7 @@ def main():
     for key in ("facts","language","risk"):
         resume.add_argument("--"+key,action="store_true")
     for command in (start,resume):
+        command.add_argument("--draft",action="store_true",help="自主製作本機待審影片，不代表人工核准")
         command.add_argument("--max-calls",type=int,default=18,choices=range(1,19))
         command.add_argument("--max-media-calls",type=int,default=13,choices=range(1,14))
         command.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
@@ -240,9 +258,9 @@ def main():
         result=advance(BASE,job["job_id"],client,registry,confirmed=True,live=args.live,offline=offline,
                        approval=getattr(args,"approve",None),facts=getattr(args,"facts",False),
                        language=getattr(args,"language",False),risk=getattr(args,"risk",False),
-                       limit=args.max_calls,media_limit=args.max_media_calls,mode=args.mode,review_note=getattr(args,"revise",None))
+                       limit=args.max_calls,media_limit=args.max_media_calls,mode=args.mode,review_note=getattr(args,"revise",None),draft=args.draft)
         print(json.dumps({"job_id":result["job_id"],"stage":result["stage"],"package_id":result.get("package_id")},ensure_ascii=False))
-        return 0 if result["stage"] in ("finished","awaiting_review","waiting_voice") else 2
+        return 0 if result["stage"] in ("finished","awaiting_review","waiting_voice","draft_ready") else 2
     except (ValueError,PermissionError,OSError,KeyError) as exc:
         print("任務停止："+error_location(exc)+"；請查看任務紀錄及審核條件。")
         return 2
