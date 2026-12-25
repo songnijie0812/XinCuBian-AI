@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from agent_production import digest, render, safe_plan, validate_package, validate_run, prepare
+from agent_production import digest, render, safe_plan, validate_package, validate_run, prepare, target_duration
 from agent_sources_card import select_source
 from evidence_engine import build_index
 from agent_brand import register_reference, approve_voices, profile_sha, sha
@@ -163,6 +163,35 @@ class ProductionTests(unittest.TestCase):
             screen.assert_called_once()
             self.assertEqual(result["content"]["status"],"awaiting_human_review")
             validate_package(result,result["sha256"])
+
+    def test_adaptive_duration_retains_legacy(self):
+        self.assertEqual(target_duration({"claims":[{}]*3}),45)
+        self.assertEqual(target_duration({"claims":[{}]*4}),60)
+        plan=fixture()["content"]["plan"]
+        for duration in (25,30,40,45,55,60):
+            self.assertEqual(safe_plan(plan,duration)["scenes"][-1]["end"],duration)
+        with self.assertRaises(ValueError):
+            safe_plan(plan,180)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_hd_encoding(self):
+        from PIL import Image
+        from agent_cinema import compose
+        from media_engine import font_path,vietnamese_font_path
+        try:
+            font_path();vietnamese_font_path()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        with tempfile.TemporaryDirectory() as tmp, patch("media_engine.ffmpeg",lambda:shutil.which("ffmpeg")):
+            folder=Path(tmp)
+            Image.new("RGB",(300,450),(120,150,180)).save(folder/"scene_01.png")
+            with wave.open(str(folder/"voice_01.wav"),"wb") as wav:
+                wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(24000)
+                wav.writeframes(b"\0\0"*12000)
+            plan={"scenes":[{"id":1,"start":0,"end":1,"dialogue":"Xin chào","zh":"你好","motion":"still"}]}
+            movie,_=compose(folder,plan,False,"高畫質",draft=True)
+            probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","json",str(movie)]))
+            self.assertEqual(probe["streams"][0],{"width":1080,"height":1920})
 
     def test_voice_choices(self):
         plan=fixture()["content"]["plan"]
