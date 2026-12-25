@@ -80,7 +80,7 @@ def job_lock(base,job_id):
 
 
 def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=False,
-            approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,
+            approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,review_note=None,
             model="gpt-4.1-mini",mode="快速",brand_folder=DEFAULT_DIR,on_event=print):
     """Run only missing stages; final storyboard must be reviewed before rendering."""
     if confirmed is not True or (live is True)==(offline is True):
@@ -133,6 +133,28 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             package=get_package(base,job["package_id"])
             if package["content"].get("run_id")!=job["run_id"]:
                 raise ValueError("分鏡不屬於此任務")
+            if review_note is not None:
+                if approval or not live or job["stage"]!="awaiting_review" or not review_note.strip() or len(review_note)>1000:
+                    raise ValueError("僅可退回待人工審核分鏡，須提供理由，不得同時核准")
+                validate_package(package,job["package_id"])
+                old_id=job["package_id"]
+                job.setdefault("human_rejections",[]).append({"package_id":old_id,"note":review_note})
+                mark("human_revising","人工退回，依官方原文修正並重新查證")
+            pending = job.get("human_rejections",[])
+            if pending and pending[-1]["package_id"]==job["package_id"]:
+                if approval or not live:
+                    raise PermissionError("此分鏡已退回，須先正式修正")
+                old_id=job["package_id"]
+                path,_=prepare_live(base,client,registry,job["run_id"],operator=True,confirmed=True,
+                                     model=model,brand_folder=brand_folder,previous_package_id=old_id,review_note=pending[-1]["note"])
+                if path.stem==old_id:
+                    raise ValueError("退回後必須產生新的分鏡")
+                job.setdefault("previous_packages",[]).append(old_id)
+                job["package_id"]=path.stem
+                mark("storyboard_saved","已保存人工退回後的新分鏡與查證報告")
+                package=get_package(base,job["package_id"])
+                if package["content"].get("run_id")!=job["run_id"]:
+                    raise ValueError("修正分鏡不屬於此任務")
             while package["content"].get("status")=="blocked" and package["content"].get("screen_passed") is False:
                 errors = package["content"].get("report", {}).get("validation_errors", [])
                 for error in errors:
@@ -189,6 +211,7 @@ def main():
     modes=resume.add_mutually_exclusive_group(required=True)
     modes.add_argument("--live",action="store_true");modes.add_argument("--offline",action="store_true")
     resume.add_argument("--approve")
+    resume.add_argument("--revise",help="人工退回理由：修正原任務分鏡並重新查證")
     for key in ("facts","language","risk"):
         resume.add_argument("--"+key,action="store_true")
     for command in (start,resume):
@@ -217,7 +240,7 @@ def main():
         result=advance(BASE,job["job_id"],client,registry,confirmed=True,live=args.live,offline=offline,
                        approval=getattr(args,"approve",None),facts=getattr(args,"facts",False),
                        language=getattr(args,"language",False),risk=getattr(args,"risk",False),
-                       limit=args.max_calls,media_limit=args.max_media_calls,mode=args.mode)
+                       limit=args.max_calls,media_limit=args.max_media_calls,mode=args.mode,review_note=getattr(args,"revise",None))
         print(json.dumps({"job_id":result["job_id"],"stage":result["stage"],"package_id":result.get("package_id")},ensure_ascii=False))
         return 0 if result["stage"] in ("finished","awaiting_review","waiting_voice") else 2
     except (ValueError,PermissionError,OSError,KeyError) as exc:
