@@ -1,6 +1,7 @@
 """Operating preferences, not OAuth consent or an active scheduler."""
 from datetime import datetime, timedelta
 import json
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,6 +18,8 @@ def load_policy():
         "target_privacy": "private", "public_requires_human": True, "external_actions_enabled": False
     }:
         raise ValueError("目前版本不啟用排程或外部自動操作")
+    if not isinstance(policy.get("youtube_channel_id"), str) or not re.fullmatch(r"UC[A-Za-z0-9_-]{22}", policy["youtube_channel_id"]):
+        raise ValueError("YouTube 頻道 ID 設定無效")
     brand = policy.get("brand", {})
     if any(not isinstance(brand.get(k), str) or not brand[k].strip()
            for k in ("id", "name_zh", "name_vi", "description", "voice")):
