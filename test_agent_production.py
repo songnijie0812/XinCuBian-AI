@@ -150,7 +150,7 @@ class ProductionTests(unittest.TestCase):
         draft="original fixture draft"
         run={**template,"run_id":"a"*12,"topic":"fixture","draft":draft,
              "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
-        responses=iter([{"characters":"fixture","scenes":[]},template["plan"]])
+        responses=iter([{"scenes":[]},{"scenes":template["plan"]["scenes"]}])
         calls=[]
         def create(**kwargs):
             calls.append(kwargs)
@@ -160,6 +160,14 @@ class ProductionTests(unittest.TestCase):
             result=prepare(budget,"mock","fixture soul",run,None)
             self.assertEqual(len(calls),2)
             self.assertIn("前一次分鏡格式未通過",calls[1]["instructions"])
+            fmt=calls[0]["text"]["format"]
+            self.assertEqual(fmt["type"],"json_schema")
+            self.assertTrue(fmt["strict"])
+            fields=fmt["schema"]["properties"]["scenes"]["items"]["properties"]
+            self.assertEqual(fields["speaker"]["enum"],["Mai","Minh"])
+            self.assertIn("合併相鄰情境",calls[0]["instructions"])
+            self.assertEqual(json.loads(calls[0]["input"])["screened_script"],draft)
+            self.assertEqual(result["content"]["plan"]["characters"],template["brand"]["profile"]["description"])
             screen.assert_called_once()
             self.assertEqual(result["content"]["status"],"awaiting_human_review")
             validate_package(result,result["sha256"])
