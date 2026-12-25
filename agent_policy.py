@@ -10,8 +10,8 @@ BASE = Path(__file__).resolve().parent
 
 def load_policy():
     policy = json.loads((BASE / "agent_policy.json").read_text(encoding="utf-8"))
-    if policy.get("version") != 1 or policy.get("episode_interval_days") != 7:
-        raise ValueError("目前營運頻率限每七日一部")
+    if policy.get("version") != 1 or policy.get("episode_interval_days") != 1:
+        raise ValueError("目前營運頻率設定為每日一部")
     if policy.get("timezone") != "Asia/Taipei":
         raise ValueError("時區設定無效")
     if policy.get("scheduler_enabled") is not False or policy.get("publication") != {
@@ -35,8 +35,8 @@ def load_policy():
     return policy
 
 
-def weekly_due(last_success_at, now=None):
-    """Rolling 7-day eligibility from last successful private upload; no side effects."""
+def production_due(last_success_at, now=None):
+    """Rolling daily eligibility utility; calendar scheduling is in agent_scheduler."""
     tz = ZoneInfo(load_policy()["timezone"])
     now = now if now is not None else datetime.now(tz)
     if now.tzinfo is None or now.utcoffset() is None:
@@ -48,8 +48,11 @@ def weekly_due(last_success_at, now=None):
         raise ValueError("上次成功時間須含時區")
     if last > now:
         raise ValueError("上次成功時間不可在未來")
-    return now.astimezone(tz) >= last.astimezone(tz) + timedelta(days=7)
+    return now.astimezone(tz) >= last.astimezone(tz) + timedelta(days=load_policy()["episode_interval_days"])
 
+
+# Historical import name retained; uses the current production frequency.
+weekly_due = production_due
 
 def brand_prompt():
     b = load_policy()["brand"]
