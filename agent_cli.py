@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 from agent_core import Agent, Planner, ResponseBudget, recent_topics, save_run
+from agent_policy import brand_prompt
 
 BASE = Path(__file__).resolve().parent
 
@@ -66,7 +67,7 @@ def main():
         load_dotenv(BASE / ".env")
         if not os.getenv("OPENAI_API_KEY", "").strip():
             p.error("未設定 OPENAI_API_KEY。請使用安全的環境變數；勿貼在聊天或提交到 GitHub。")
-        soul = (BASE / "soul.md").read_text(encoding="utf-8")
+        soul = (BASE / "soul.md").read_text(encoding="utf-8") + "\n" + brand_prompt()
         budget = ResponseBudget(OpenAI(timeout=90, max_retries=0), args.max_calls)
         registry = SQLiteSourceRegistry()
         planner = Planner(budget, args.model, soul)
