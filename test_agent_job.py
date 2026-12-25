@@ -66,6 +66,19 @@ class JobTests(unittest.TestCase):
                 advance(base,job["job_id"],None,None,confirmed=True,offline=True,on_event=lambda _:None)
                 render.assert_called_once()
 
+    def test_autonomous_draft_without_human_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp); job=new_job(base,"fixture")
+            path=fake_run(base)
+            with patch("agent_job.run_live",return_value=path),patch("agent_job.approved_reference"),patch("agent_job.prepare_live",side_effect=lambda base,client,registry,rid,**kw:fake_prepare(base,rid)),patch("agent_job.render_draft",return_value=("draft.mp4",{"sha256":"draft"})) as render,patch("agent_job.render_reviewed") as formal:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,draft=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"draft_ready")
+                self.assertEqual(result["draft_video_sha256"],"draft")
+                render.assert_called_once()
+                formal.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    advance(base,job["job_id"],None,None,confirmed=True,live=True,draft=True,approval=result["package_id"],on_event=lambda _:None)
+
     def test_blocked_draft_no_prepare(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);job=new_job(base,"fixture")
