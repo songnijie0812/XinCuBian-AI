@@ -15,6 +15,8 @@ from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
 from agent_cinema import scene_direction, DIRECTOR_PROMPT
 from agent_quality import inspect_plan
+from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
+from agent_sources_card import select_source, make_card
 
 BASE = Path(__file__).resolve().parent
 DURATION = 30
@@ -85,7 +87,7 @@ def safe_plan(plan):
     return clean
 
 
-def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
+def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, memory=DEFAULT_MEMORY):
     from visual_studio import create_plan
     from video_gate import diagnose_sources, screen_script
     validate_run(run)
@@ -97,7 +99,7 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
         raise ValueError("來源資格已變更，請重新查證。")
     plan = safe_plan(create_plan(
         client, model, run["draft"], DURATION, False,
-        soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + "\n"
+        soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + "\n"
         "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
         "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
         cast={"id": brand["id"], "description": brand["description"],
@@ -132,7 +134,7 @@ def validate_package(package, approval):
     return data
 
 
-def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR, redo_voice=()):
+def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR, redo_voice=(), memory=None):
     from visual_studio import make_image
     from media_engine import duration, font_path, vietnamese_font_path, voice, ffmpeg
     from agent_cinema import compose
@@ -160,6 +162,13 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     write_json(folder/"storyboard.json", {"demo":False,"duration":DURATION,**plan})
     # A retry may change the output: invalidate the old receipt before any work.
     (folder/"render_receipt.json").unlink(missing_ok=True)
+    # Generate the optional still card before any paid media calls.
+    card=select_source(data["report"],data["sources"],data["evidence"])
+    for name in ("source_card.png","source_card.json"):
+        (folder/name).unlink(missing_ok=True)
+    if card:
+        make_card(card,folder/"source_card.png")
+        write_json(folder/"source_card.json",card)
     used=0
     def charge():
         nonlocal used
@@ -206,10 +215,13 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"))
     write_json(folder/"quality_report.json",quality)
     receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
-             "seconds":seconds,"api_calls_this_run":used,"published":False,
+             "seconds":seconds,"quality_sha256":file_digest(folder/"quality_report.json"),
+             "source_card": "source_card.png" if card else None, "api_calls_this_run":used,"published":False,
              "brand_reference_sha256":binding["image_sha256"],
              "ready_for_upload":False,"status":"awaiting_final_video_review"}
     write_json(folder/"render_receipt.json",receipt)
+    if memory is not None:
+        remember(folder,memory=memory)
     return output,receipt
 
 
@@ -254,7 +266,7 @@ def main():
         eligible,_=diagnose_sources({"success":True,"sources":content["sources"]},SQLiteSourceRegistry())
         if {s["url"] for s in eligible}!={s["url"] for s in content["sources"]}:
             raise ValueError("來源資格已變更，請重新查證。")
-        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode,redo_voice=args.redo_voice)
+        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode,redo_voice=args.redo_voice,memory=DEFAULT_MEMORY)
         print(f"完成：{out}\n長度：{receipt['seconds']:.1f}秒｜待人工最終看片")
         return 0
     except Exception as e:

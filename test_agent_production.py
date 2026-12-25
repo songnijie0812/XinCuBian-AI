@@ -128,6 +128,9 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(calls[len(before):],["voice"])
             self.assertEqual(redone["api_calls_this_run"],1)
             self.assertTrue((output_folder/"quality_report.json").is_file())
+            self.assertTrue((output_folder/"source_card.png").is_file())
+            self.assertEqual(Image.open(output_folder/"source_card.png").size,(720,1280))
+            self.assertEqual(json.loads((output_folder/"source_card.json").read_text())["url"],"https://fixture.gov.tw/test")
             self.assertEqual((output_folder/"characters.png").read_bytes(),approved_art())
             (brand_folder/"reference.png").write_bytes(b"modified")
             with self.assertRaises(ValueError):
