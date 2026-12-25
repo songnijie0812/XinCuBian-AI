@@ -56,3 +56,18 @@ python agent_job.py resume <任務ID> --live --approve <核對碼> --facts --lan
 `python agent_check.py weekly --live`：依 Asia/Taipei ISO 週建立或續作一項任務，同週完成後不重複製作。須由可持續運作且保存 data/、outputs/ 及安全環境變數的排程主機觸發；本指令本身不啟動背景排程。Codespaces 休眠時不會自動執行。
 
 草稿存放於 outputs/agent_drafts/<完整分鏡雜湊>/，全片及片尾標記「待審草稿・勿發布」，receipt 的 human_confirmed 為 false、ready_for_upload 為 false。正式審核、公開及外部平台操作與此流程分離；不自動宣稱查證正確。若初篩未通過、來源資格變更或固定角色設定缺失，仍停止並回報，而不是捏造核准。
+
+## 每週排程與跨任務記憶
+
+- 排程入口：`python agent_scheduler.py`（預覽，不使用 API）。
+- 在有持久磁碟、已安裝依賴、已確認固定聲線及安全設定金鑰的 Linux 主機，可每小時呼叫 `python agent_scheduler.py --live --not-before 2026-12-28`。
+- 排程時間預設為台灣時間星期一 09:00；之後若主機恢復運作，可在同一週補跑。每週保留同一任務 ID，最多兩次排程嘗試；已完成、被查證阻擋或待聲線確認的任務不會重複執行。重試不等於解除查證或人工審核。
+- 排程僅生成本機待審 MP4。排程紀錄、分鏡及輸出都需要持久儲存。Codespaces 休眠時不會提供常駐排程；正式主機仍需另行安裝 cron 或其他等效排程器。
+- 例如在持久 Linux 主機的 cron 每小時執行（將路徑替換成實際 Python 環境與專案位置，金鑰留在主機安全設定，不應寫入排程指令）：
+
+  ```cron
+  0 * * * * cd /path/to/XinCuBian-AI && /path/to/python agent_scheduler.py --live --not-before 2026-12-28 >> data/agent_scheduler.log 2>&1
+  ```
+- 已完成的初篩腳本主題提供給下一次 LLM 選題；對文字正規化後的同題名做硬性排除。不同寫法的語意近似主題仍由模型判斷。
+- 待審影片的品質報告會在下次規劃時驗證影片與報告雜湊，僅累積固定技術品質代碼到 `data/agent_reflections/drafts/`；不得視為事實證據或人工批准。正式核准的記憶保持原有流程。
+- 離線驗證：`python -m unittest test_agent_scheduler test_agent_v21 test_agent_reflection`。測試不消耗付費 API。
