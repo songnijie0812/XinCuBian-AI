@@ -116,7 +116,7 @@ def render_dashboard(*, embedded=False, existing_registry=None):
         c1.metric("正式任務紀錄",len(real))
         c2.metric("分鏡紀錄",len(data["packages"]))
         c3.metric("影音完成紀錄（未逐一驗證）",sum(o["status"]=="awaiting_final_video_review" for o in data["outputs"]))
-        st.caption(f"臺灣時間 {week_key()}｜營運目標：每週 1 部。這不是已啟用的自動排程。")
+        st.caption(f"臺灣時間 {week_key()}｜營運目標：每日 1 部待審影片（09:00）。常駐排程需另行部署。")
         plan=get_week_plan(BASE)
         with st.form("weekly_plan"):
             topic=st.text_area("本週主題備忘",value=plan["topic"],max_chars=300)
