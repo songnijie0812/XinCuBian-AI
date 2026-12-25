@@ -307,6 +307,16 @@ a {
 """, unsafe_allow_html=True)
 
 # ==========================================
+# Agent 營運中心（保留原本工作室）
+# ==========================================
+with st.sidebar:
+    workspace = st.radio("切換工作區", ["原本工作室", "Agent 營運中心"], key="workspace_route")
+if workspace == "Agent 營運中心":
+    from agent_dashboard import render_dashboard
+    render_dashboard(embedded=True, existing_registry=source_registry)
+    st.stop()
+
+# ==========================================
 # 4. 初始化 Session State
 # ==========================================
 
