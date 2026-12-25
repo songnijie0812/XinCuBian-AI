@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import hashlib
 from pathlib import Path
 from uuid import uuid4
 
@@ -172,7 +173,8 @@ def save_run(state, directory, *, api_calls=0, demo=False):
         "run_id":run_id, "created_at":datetime.now(timezone.utc).isoformat(),
         "demo":demo, "status":state.status, "topic":state.topic,
         "api_calls":api_calls, "events":state.events,
-        "sources":state.sources, "draft":state.draft, "report":state.report,
+        "sources":state.sources, "evidence":state.evidence, "draft":state.draft, "report":state.report,
+        "draft_sha256":hashlib.sha256(state.draft.encode("utf-8")).hexdigest(),
         "human_approved":False, "published":False,
     }
     target = path / f"{run_id}.json"
