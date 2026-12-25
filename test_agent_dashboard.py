@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from agent_dashboard_data import (
-    demo_run, evidence_rows, get_package, get_run, get_week_plan, inspect_output,
+    demo_run, evidence_rows, get_package, get_run, get_week_plan, inspect_output, inspect_draft,
     inventory, memory_summary, save_feedback, save_week_plan, week_key,
 )
 from agent_production import file_digest, write_json
@@ -72,6 +72,29 @@ class DashboardTests(unittest.TestCase):
                 inspect_output(base,folder.name)
             with self.assertRaises(ValueError):
                 save_feedback(base,folder.name,["voice_mismatch"],confirmed=True)
+
+    def test_draft_separate_inventory_and_integrity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            folder,package=create_work(base)
+            pid=package["sha256"]
+            draft=base/"outputs"/"agent_drafts"/pid
+            draft.parent.mkdir(parents=True)
+            folder.rename(draft)
+            (draft/"approval.json").unlink()
+            write_json(draft/"draft.json",{"sha256":pid,"human_confirmed":False})
+            receipt=json.loads((draft/"render_receipt.json").read_text())
+            receipt.update(status="draft_video_ready",human_confirmed=False,ready_for_upload=False)
+            write_json(draft/"render_receipt.json",receipt)
+            inv=inventory(base)
+            self.assertEqual(len(inv["drafts"]),1)
+            self.assertEqual(inv["outputs"],[])
+            self.assertFalse(inspect_draft(base,pid)["receipt"]["human_confirmed"])
+            with self.assertRaises(ValueError):
+                inspect_output(base,pid[:16])
+            (draft/"video.mp4").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                inspect_draft(base,pid)
 
     def test_package_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:
