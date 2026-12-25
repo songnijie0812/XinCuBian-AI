@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import hashlib
+import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
@@ -139,6 +140,11 @@ def safe_error_summary(exc):
     return label
 
 
+def topic_key(value):
+    """Ignore only typography; semantic similarity is assessed by the planner."""
+    return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
+
+
 class Agent:
     def __init__(self, planner, skills, *, max_steps=12, on_event=None):
         self.planner, self.skills = planner, skills
@@ -152,6 +158,8 @@ class Agent:
 
     def run(self, goal=GOAL, history=()):
         s = State()
+        history = tuple(history)
+        seen = {topic_key(t) for t in history if isinstance(t, str)}
         for _ in range(self.max_steps):
             action, purpose = "decision", ""
             try:
@@ -169,7 +177,7 @@ class Agent:
                     self.event(s, action, value or "等待人工處理", purpose)
                     break
                 if action == "select_topic":
-                    if not value or value == s.topic or value in history:
+                    if not topic_key(value) or topic_key(value) == topic_key(s.topic) or topic_key(value) in seen:
                         self.event(s, "rejected", "題目空白或重複。")
                         continue
                     s.topic = value
@@ -238,8 +246,11 @@ def recent_topics(directory):
     for p in sorted(Path(directory).glob("*.json"), key=lambda x:x.stat().st_mtime, reverse=True)[:30]:
         try:
             r = json.loads(p.read_text(encoding="utf-8"))
-            if not r.get("demo") and r.get("topic") and r.get("status")=="awaiting_human_review":
+            if not r.get("demo") and isinstance(r.get("topic"), str) and topic_key(r["topic"]) and r.get("status")=="awaiting_human_review":
                 result.append(r["topic"])
         except (OSError, ValueError, TypeError):
             pass
-    return list(dict.fromkeys(result))
+    unique = {}
+    for topic in result:
+        unique.setdefault(topic_key(topic), topic)
+    return list(unique.values())
