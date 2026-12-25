@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from agent_core import Agent, Planner, ResponseBudget, save_run, recent_topics, safe_error_summary
+from agent_core import Agent, Planner, State, ResponseBudget, save_run, recent_topics, safe_error_summary
 from agent_cli import DemoPlanner, DemoSkills
 from agent_tools import ExistingSkills
 
@@ -94,6 +94,15 @@ class Tests(unittest.TestCase):
         s=Agent(Planner(client,"mock","fixture soul"), FakeSkills()).run()
         self.assertEqual(s.status,"deferred")
         self.assertNotIn("screen",captured[0]["available"])
+
+    def test_planner_evidence_previews_bounded_and_scoped(self):
+        urls = ["https://fixture.gov.tw/"+str(i) for i in range(5)]
+        state = State(sources=[{"url":u} for u in urls[1:]], evidence=[
+            {"url":u, "text":"A"*8000+"END"} for u in urls])
+        previews = state.summary()["evidence_previews"]
+        self.assertEqual(len(previews), 3)
+        self.assertNotIn(urls[0], [p["url"] for p in previews])
+        self.assertTrue(all(p["truncated"] and len(p["text"])<4100 and p["text"].endswith("END") for p in previews))
 
     def test_safe_error_diagnostic(self):
         exc=RuntimeError("secret-example-credential")
