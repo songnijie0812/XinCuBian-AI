@@ -104,6 +104,23 @@ class Tests(unittest.TestCase):
         self.assertNotIn(urls[0], [p["url"] for p in previews])
         self.assertTrue(all(p["truncated"] and len(p["text"])<4100 and p["text"].endswith("END") for p in previews))
 
+    def test_new_topic_searches_before_next_planner_call(self):
+        calls = []
+        def create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text='{"action":"defer","value":"fixture"}')
+        planner = Planner(SimpleNamespace(responses=SimpleNamespace(create=create)), "mock", "fixture")
+        state = State(topic="new topic", searches=1, queries=[("old topic","q")])
+        decision = planner.decide(state, [], "goal")
+        self.assertEqual(decision["action"], "search")
+        self.assertEqual(calls, [])
+        state.queries.append(("new topic",decision["value"]))
+        self.assertEqual(planner.decide(state, [], "goal")["action"], "defer")
+        self.assertEqual(len(calls),1)
+        state.searches=3
+        self.assertNotIn("search",state.available())
+        self.assertNotIn("select_topic",state.available())
+
     def test_safe_error_diagnostic(self):
         exc=RuntimeError("secret-example-credential")
         exc.status_code=400

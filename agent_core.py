@@ -30,7 +30,9 @@ class State:
     status: str = "running"
 
     def available(self):
-        allowed = ["defer", "select_topic"]
+        allowed = ["defer"]
+        if self.searches < 3:
+            allowed.append("select_topic")
         if self.topic and self.searches < 3:
             allowed.append("search")
         if self.evidence and self.drafts < 3:
@@ -85,6 +87,12 @@ class Planner:
 
     def decide(self, state, history, goal):
         allowed = state.available()
+        # Once the LLM has selected a concrete topic, obtain real search results
+        # before asking it to reason about evidence. No extra planning API call.
+        if "search" in allowed and not any(topic == state.topic for topic, _ in state.queries):
+            return {"action": "search",
+                    "value": "主管機關 官方服務 具體說明 FAQ 正文 site:gov.tw",
+                    "purpose": "新主題先取得官方原文，再決定能否撰稿"}
         response = self.client.responses.create(
             model=self.model,
             instructions=self.soul + """
@@ -92,6 +100,7 @@ class Planner:
 既有 Soul 的事實查證、人工審核及隱私限制保持不變。
 每回合選一項可用技能並根據實際執行結果調整，不要編造工具結果。
 查證失敗可縮小同一問題、修改不支持的敘述或改選主題；不能繞過門檻。
+若尚有搜尋額度，證據不足時優先以更具體的官方服務名稱重查或改選低風險生活議題；有安全疑慮或確實不足才暫停。
 優先地方日常、低風險具體生活問題；避免重複歷史主題。
 選擇有明確主管機關與可查官方服務頁面的題目，聚焦一個核心資訊。
 不把不同商家各自的會員、促銷、折扣或申辦條件當成普遍規則。
@@ -176,6 +185,9 @@ class Agent:
                     s.sources, s.evidence, s.draft, s.report = [], [], "", {}
                     s.sources, s.evidence = self.skills.search(s.topic, value)
                     self.event(s, action, f"核准官方來源 {len(s.sources)} 筆；取得原文 {len(s.evidence)} 筆。", purpose)
+                    details = getattr(self.skills, "last_search_diagnostic", "")
+                    if isinstance(details, str) and details:
+                        self.event(s, "search_diagnostic", details)
                 elif action == "draft":
                     s.drafts += 1
                     old_draft, old_report = s.draft, s.report

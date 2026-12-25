@@ -6,15 +6,17 @@ from urllib.parse import urlsplit
 class ExistingSkills:
     def __init__(self, client, model, registry, soul):
         self.client, self.model, self.registry, self.soul = client, model, registry, soul
+        self.last_search_diagnostic = ""
 
     def search(self, topic, query):
         from tools.official_search import search_official
         from video_gate import diagnose_sources
         from evidence_engine import collect
         # 已有分類器的非 AI 備援；避免每次搜尋額外消耗分類 API。
-        result = search_official(self.client, f"{topic}｜{query}", model=self.model,
+        self.last_search_diagnostic = ""
+        result = search_official(self.client, f"{topic}｜{query}｜優先找臺灣政府 HTTPS 官方內容頁，必須有具體內文與引用網址，不要只列首頁或入口頁。", model=self.model,
                                  registry=self.registry, use_ai_topic_classifier=False)
-        eligible, _ = diagnose_sources(result, self.registry)
+        eligible, rows = diagnose_sources(result, self.registry)
         sources = []
         for s in eligible:
             host = urlsplit(s["url"]).hostname or ""
@@ -24,7 +26,15 @@ class ExistingSkills:
                 "official_agency", "official_court", "official_news", "official_law", "official", "legal_primary"
             }:
                 sources.append(s)
-        evidence, _ = collect(sources)
+        evidence, fetch_rows = collect(sources)
+        rejected = len(rows) - len(eligible)
+        pending = sum(1 for r in rows if r.get("審核狀態") == "pending")
+        self.last_search_diagnostic = (
+            f"Web Search {'已執行' if result.get('search_executed') else '未執行'}；"
+            f"搜尋候選 {len(rows)} 筆；來源資格未通過 {rejected} 筆（待審核 {pending}）；"
+            f"可擷取官方 HTTPS 來源 {len(sources)} 筆；"
+            f"擷取嘗試 {len(fetch_rows)} 筆，成功原文 {len(evidence)} 筆。"
+        )
         fetched = {e["url"] for e in evidence}
         return [s for s in sources if s["url"] in fetched], evidence
 
