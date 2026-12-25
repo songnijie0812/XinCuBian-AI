@@ -1,0 +1,92 @@
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from agent_job import new_job,advance,load_job
+from agent_production import write_json,digest,file_digest
+from test_agent_production import fixture
+
+
+def fake_run(base):
+    content=fixture()["content"]
+    run_id="a"*12
+    draft="fixture draft"
+    row={"run_id":run_id,"demo":False,"status":"awaiting_human_review","draft":draft,
+         "draft_sha256":hashlib.sha256(draft.encode()).hexdigest(),"topic":"fixture",
+         "sources":content["sources"],"evidence":content["evidence"],"report":content["report"]}
+    folder=base/"data"/"agent_runs";folder.mkdir(parents=True,exist_ok=True)
+    path=folder/(run_id+".json");write_json(path,row);return path
+
+
+def fake_prepare(base,run_id):
+    package=fixture(with_card=True)
+    package["content"]["run_id"]=run_id
+    package["sha256"]=digest(package["content"])
+    folder=base/"data"/"agent_storyboards";folder.mkdir(parents=True,exist_ok=True)
+    path=folder/(package["sha256"]+".json");write_json(path,package);return path,2
+
+
+class JobTests(unittest.TestCase):
+    def test_skill_manifest_loaded(self):
+        from agent_skill_manifest import load_skill_context
+        self.assertIn("prepare_storyboard",load_skill_context())
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"skill.json";p.write_text('{"version":1,"decision_skills":{}}')
+            with self.assertRaises(ValueError):
+                load_skill_context(p)
+
+    def test_goal_voice_pause_resume_and_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            job=new_job(base,"為越南新住民製作生活資訊")
+            path=fake_run(base)
+            with patch("agent_job.run_live",return_value=path) as run,patch("agent_job.approved_reference",side_effect=ValueError("not approved")),patch("agent_job.prepare_live") as prep:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"waiting_voice")
+                run.assert_called_once()
+                self.assertIn("越南新住民",run.call_args.kwargs["goal_prompt"])
+                prep.assert_not_called()
+            with patch("agent_job.run_live") as run,patch("agent_job.approved_reference"),patch("agent_job.prepare_live",side_effect=lambda base,client,registry,rid,**kw:fake_prepare(base,rid)) as prep,patch("agent_job.render_reviewed") as render:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"awaiting_review")
+                run.assert_not_called();prep.assert_called_once();render.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    advance(base,job["job_id"],None,None,confirmed=True,live=True,approval="wrong",facts=True,language=True,risk=True,on_event=lambda _:None)
+                render.assert_not_called()
+            pid=result["package_id"]
+            with patch("agent_job.run_live") as run,patch("agent_job.prepare_live") as prep,patch("agent_job.render_reviewed",return_value=("video.mp4",{"sha256":"fixture"})) as render,patch("agent_job.inspect_output"):
+                result=advance(base,job["job_id"],None,None,confirmed=True,offline=True,approval=pid,facts=True,language=True,risk=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"finished")
+                self.assertTrue(render.call_args.kwargs["offline"])
+                run.assert_not_called();prep.assert_not_called()
+                advance(base,job["job_id"],None,None,confirmed=True,offline=True,on_event=lambda _:None)
+                render.assert_called_once()
+
+    def test_blocked_draft_no_prepare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            import json
+            row=json.loads(path.read_text());row["status"]="step_limit";write_json(path,row)
+            with patch("agent_job.run_live",return_value=path),patch("agent_job.prepare_live") as prep:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"draft_blocked");prep.assert_not_called()
+
+    def test_interrupted_stage_retries_without_replanning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            with patch("agent_job.run_live",return_value=path),patch("agent_job.approved_reference"),patch("agent_job.prepare_live",side_effect=RuntimeError("fixture")):
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"interrupted")
+                self.assertEqual(result["run_id"],path.stem)
+            with patch("agent_job.run_live") as run,patch("agent_job.approved_reference"),patch("agent_job.prepare_live",side_effect=lambda base,client,registry,rid,**kw:fake_prepare(base,rid)):
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"awaiting_review");run.assert_not_called()
+            path.write_text("{}")
+            with self.assertRaises(ValueError):
+                advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+
+if __name__=="__main__":
+    unittest.main()

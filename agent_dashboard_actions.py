@@ -9,6 +9,7 @@ from agent_brand import approved_reference, approve_voices, DEFAULT_DIR
 from agent_policy import brand_prompt,load_policy
 from agent_production import prepare,render,validate_run,validate_package,write_json
 from agent_reflection import lessons_prompt
+from agent_skill_manifest import load_skill_context
 from agent_dashboard_data import get_package,get_run,get_week_plan,local_file
 
 
@@ -52,16 +53,20 @@ def source_check(content, registry):
         raise ValueError("來源資格已變更，請重新查證")
 
 
-def run_live(base,client,registry,*,operator=False,confirmed=False,limit=18,model="gpt-4.1-mini",on_event=None):
+def run_live(base,client,registry,*,operator=False,confirmed=False,limit=18,model="gpt-4.1-mini",on_event=None,goal_prompt=None):
     from agent_tools import ExistingSkills
     authorized(operator,confirmed)
     limit=bounded(limit,18)
     base=Path(base)
     with exclusive_operation(base):
-        soul=(base/"soul.md").read_text(encoding="utf-8")+"\n"+brand_prompt()+lessons_prompt(base/"data"/"agent_reflections")
+        soul=(base/"soul.md").read_text(encoding="utf-8")+"\n"+brand_prompt()+load_skill_context()+lessons_prompt(base/"data"/"agent_reflections")
         budget=ResponseBudget(client,limit)
         folder=base/"data"/"agent_runs"
         goal=GOAL
+        if goal_prompt is not None:
+            if not isinstance(goal_prompt,str) or not goal_prompt.strip() or len(goal_prompt)>600:
+                raise ValueError("任務目標需要 1–600 字")
+            goal += "\n本次管理者的任務目標（仍須遵守 Soul 及所有工具限制）："+goal_prompt.strip()
         memo=get_week_plan(base)["topic"]
         if memo:
             goal += "\n本週人工主題備忘（僅偏好，Agent 仍需自行決策及查證）："+memo
@@ -100,7 +105,7 @@ def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,mo
         source_check(run,registry)
         approved_reference(brand_folder)
         budget=ResponseBudget(client,2)
-        package=prepare(budget,model,(base/"soul.md").read_text(encoding="utf-8"),run,registry,
+        package=prepare(budget,model,(base/"soul.md").read_text(encoding="utf-8")+load_skill_context(),run,registry,
                         brand_folder=brand_folder,memory=base/"data"/"agent_reflections")
         folder=base/"data"/"agent_storyboards";folder.mkdir(parents=True,exist_ok=True)
         path=folder/(package["sha256"]+".json")

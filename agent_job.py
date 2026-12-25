@@ -1,0 +1,198 @@
+"""Autonomous local production job, checkpointed across human gates. No website required."""
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+from uuid import uuid4
+
+from agent_core import GOAL
+from agent_policy import BASE
+from agent_brand import DEFAULT_DIR, approved_reference
+from agent_dashboard_actions import run_live, prepare_live, render_reviewed, bounded
+from agent_dashboard_data import get_run, get_package, inspect_output, read_object
+from agent_production import validate_run, validate_package, write_json, file_digest
+
+JOB_ID=re.compile(r"[a-f0-9]{12}")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def job_path(base, job_id):
+    if not isinstance(job_id,str) or not JOB_ID.fullmatch(job_id):
+        raise ValueError("無效任務 ID")
+    return Path(base)/"data"/"agent_jobs"/(job_id+".json")
+
+
+def load_job(base,job_id):
+    row=read_object(job_path(base,job_id))
+    if row.get("job_id")!=job_id or row.get("format")!=1:
+        raise ValueError("任務紀錄版本不符")
+    return row
+
+
+def checkpoint(base,row,stage,message):
+    row["stage"]=stage
+    row["updated_at"]=now()
+    row.setdefault("events",[]).append({"at":row["updated_at"],"stage":stage,"message":message})
+    write_json(job_path(base,row["job_id"]),row)
+
+
+def new_job(base,goal=GOAL):
+    if not isinstance(goal,str) or not goal.strip() or len(goal)>600:
+        raise ValueError("任務目標需要 1–600 字")
+    job_id=uuid4().hex[:12]
+    path=job_path(base,job_id);path.parent.mkdir(parents=True,exist_ok=True)
+    row={"format":1,"job_id":job_id,"goal":goal.strip(),"run_id":None,"run_sha256":None,
+         "package_id":None,"stage":"new","created_at":now(),"events":[]}
+    checkpoint(base,row,"new","收到任務目標")
+    return row
+
+
+@contextmanager
+def job_lock(base,job_id):
+    p=job_path(base,job_id).with_suffix(".lock")
+    try:
+        with p.open("x",encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except FileExistsError as exc:
+        raise ValueError("此任務正在操作；若程序曾中斷，請確認工作已停止再清除鎖檔") from exc
+    try:
+        yield
+    finally:
+        p.unlink(missing_ok=True)
+
+
+def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=False,
+            approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,
+            model="gpt-4.1-mini",mode="快速",brand_folder=DEFAULT_DIR,on_event=print):
+    """Run only missing stages; final storyboard must be reviewed before rendering."""
+    if confirmed is not True or (live is True)==(offline is True):
+        raise PermissionError("須明確選擇本次正式操作或離線重編碼")
+    if live:
+        bounded(limit,18);bounded(media_limit,13)
+    base=Path(base)
+    with job_lock(base,job_id):
+        job=load_job(base,job_id)
+        def mark(stage,message):
+            checkpoint(base,job,stage,message)
+            on_event(stage+"："+message)
+        try:
+            if job["stage"]=="finished":
+                inspect_output(base,job["package_id"][:16])
+                return job
+            if job["stage"] in ("blocked","draft_blocked"):
+                return job
+            if not job.get("run_id"):
+                if offline:
+                    raise ValueError("離線模式不能啟動選題與查證")
+                mark("planning","LLM 自主選題、搜尋、撰稿與初篩")
+                path=run_live(base,client,registry,operator=True,confirmed=True,limit=limit,model=model,
+                              goal_prompt=job["goal"],on_event=lambda e:on_event(str(e.get("action"))+"："+str(e.get("outcome"))))
+                job["run_id"]=path.stem
+                job["run_sha256"]=file_digest(path)
+                mark("draft_saved","已保存本次腳本及查證紀錄")
+            rp=base/"data"/"agent_runs"/(job["run_id"]+".json")
+            run=get_run(base,job["run_id"])
+            if file_digest(rp)!=job.get("run_sha256"):
+                raise ValueError("任務原始腳本紀錄已變更")
+            try:
+                validate_run(run)
+            except (ValueError,TypeError,KeyError):
+                mark("draft_blocked","自主腳本未通過初篩；保留紀錄，不進入製作")
+                return job
+            if not job.get("package_id"):
+                if offline:
+                    raise ValueError("離線模式不能生成新的正式分鏡")
+                try:
+                    approved_reference(brand_folder)
+                except ValueError:
+                    mark("waiting_voice","需要實際試聽並確認品牌聲線，再繼續此任務")
+                    return job
+                mark("preparing","自主轉換分鏡並再次查證（最多 2 次 GPT 呼叫）")
+                path,_=prepare_live(base,client,registry,job["run_id"],operator=True,confirmed=True,
+                                    model=model,brand_folder=brand_folder)
+                job["package_id"]=path.stem
+                mark("storyboard_saved","已保存正式分鏡包")
+            package=get_package(base,job["package_id"])
+            if package["content"].get("run_id")!=job["run_id"]:
+                raise ValueError("分鏡不屬於此任務")
+            try:
+                validate_package(package,job["package_id"])
+            except (ValueError,TypeError,KeyError):
+                mark("blocked","最終分鏡初篩未通過；停止生成影音")
+                return job
+            if not approval:
+                mark("awaiting_review","等待人工核對事實、翻譯與風險；核對碼："+job["package_id"])
+                return job
+            if approval!=job["package_id"] or not all(x is True for x in (facts,language,risk)):
+                raise PermissionError("必須核准這一份分鏡並完成三項人工確認")
+            mark("rendering","根據已核對分鏡生成或重用素材並合成 MP4")
+            output,receipt=render_reviewed(base,client,registry,approval,operator=True,confirmed=True,
+                                           facts_confirmed=facts,language_confirmed=language,risk_confirmed=risk,
+                                           limit=media_limit,offline=offline,mode=mode,brand_folder=brand_folder,on_event=on_event)
+            inspect_output(base,approval[:16])
+            job["video_sha256"]=receipt["sha256"]
+            mark("finished","完成本機 MP4；仍待人工最終看片")
+            return job
+        except (PermissionError,ValueError):
+            # Preserve checkpoint IDs so an explicit retry does not redo previous stages.
+            raise
+        except Exception as exc:
+            mark("interrupted","操作中斷："+type(exc).__name__+"；保留已完成素材與任務紀錄")
+            return job
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    sub=p.add_subparsers(dest="action",required=True)
+    start=sub.add_parser("start",help="給定一個目標，開始自主製作")
+    start.add_argument("--goal",default=GOAL)
+    start.add_argument("--live",required=True,action="store_true")
+    resume=sub.add_parser("resume",help="從已保存的任務繼續")
+    resume.add_argument("job_id")
+    modes=resume.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--live",action="store_true");modes.add_argument("--offline",action="store_true")
+    resume.add_argument("--approve")
+    for key in ("facts","language","risk"):
+        resume.add_argument("--"+key,action="store_true")
+    for command in (start,resume):
+        command.add_argument("--max-calls",type=int,default=18,choices=range(1,19))
+        command.add_argument("--max-media-calls",type=int,default=13,choices=range(1,14))
+        command.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
+    status=sub.add_parser("status");status.add_argument("job_id")
+    args=p.parse_args()
+    try:
+        if args.action=="status":
+            job=load_job(BASE,args.job_id)
+            print(json.dumps(job,ensure_ascii=False,indent=2));return 0
+        from dotenv import load_dotenv
+        load_dotenv(BASE/".env")
+        offline=getattr(args,"offline",False)
+        client=None
+        if args.live:
+            if not os.getenv("OPENAI_API_KEY","").strip():
+                raise ValueError("未設定安全環境變數 OPENAI_API_KEY")
+            from openai import OpenAI
+            client=OpenAI(timeout=120,max_retries=0)
+        from sqlite_source_registry import SQLiteSourceRegistry
+        registry=SQLiteSourceRegistry()
+        job=new_job(BASE,args.goal) if args.action=="start" else load_job(BASE,args.job_id)
+        print("任務 ID："+job["job_id"],flush=True)
+        result=advance(BASE,job["job_id"],client,registry,confirmed=True,live=args.live,offline=offline,
+                       approval=getattr(args,"approve",None),facts=getattr(args,"facts",False),
+                       language=getattr(args,"language",False),risk=getattr(args,"risk",False),
+                       limit=args.max_calls,media_limit=args.max_media_calls,mode=args.mode)
+        print(json.dumps({"job_id":result["job_id"],"stage":result["stage"],"package_id":result.get("package_id")},ensure_ascii=False))
+        return 0 if result["stage"] in ("finished","awaiting_review","waiting_voice") else 2
+    except (ValueError,PermissionError,OSError,KeyError) as exc:
+        print("任務停止："+type(exc).__name__+"；請查看任務紀錄及審核條件。")
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
