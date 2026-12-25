@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "episode_interval_days": 7,
+  "timezone": "Asia/Taipei",
+  "scheduler_enabled": false,
+  "brand": {
+    "id": "xincubian-fox-v1",
+    "name_zh": "小厝",
+    "name_vi": "Cáo Nhỏ",
+    "description": "小厝（Cáo Nhỏ）是原創擬人化的橘色小狐狸，圓滾滾臉頰與身形、奶油白口鼻及尾尖、大眼睛、薄荷綠領巾。溫暖明亮的3D卡通風格，親切好奇、善於發現生活問題；比例、毛色、領巾及五官辨識特徵跨集固定。非真人、非既有動畫角色。",
+    "voice": "coral"
+  },
+  "publication": {
+    "target_privacy": "private",
+    "public_requires_human": true,
+    "external_actions_enabled": false
+  }
+}
