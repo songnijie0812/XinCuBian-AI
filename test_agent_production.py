@@ -235,6 +235,21 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(Image.open(output_folder/"source_card.png").size,(720,1280))
             self.assertEqual(json.loads((output_folder/"source_card.json").read_text())["url"],"https://fixture.gov.tw/test")
             self.assertEqual((output_folder/"characters.png").read_bytes(),approved_art())
+            draft_folder=base/"draft"
+            draft_folder.mkdir()
+            from agent_production import write_json
+            write_json(draft_folder/"draft.json",{"sha256":package["sha256"],"human_confirmed":False})
+            for n in range(1,5):
+                for name in (f"scene_{n:02}.png",f"voice_{n:02}.wav"):
+                    shutil.copy2(output_folder/name,draft_folder/name)
+            _,draft_receipt=render(None,package,package["sha256"],draft_folder,max_calls=0,log=lambda _:None,brand_folder=brand_folder,draft=True)
+            self.assertEqual(draft_receipt["status"],"draft_video_ready")
+            self.assertFalse(draft_receipt["human_confirmed"])
+            self.assertFalse(draft_receipt["ready_for_upload"])
+            self.assertFalse((draft_folder/"approval.json").exists())
+            self.assertNotEqual(draft_receipt["source_card_sha256"],receipt["source_card_sha256"])
+            with self.assertRaises(ValueError):
+                render(None,package,package["sha256"],draft_folder,max_calls=0,brand_folder=brand_folder)
             (brand_folder/"reference.png").write_bytes(b"modified")
             with self.assertRaises(ValueError):
                 render(None,package,package["sha256"],output_folder,log=lambda _:None,brand_folder=brand_folder)
