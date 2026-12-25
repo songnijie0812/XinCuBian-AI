@@ -44,3 +44,15 @@ python agent_job.py resume <任務ID> --live --approve <核對碼> --facts --lan
 `python -m unittest test_agent_job test_agent_dashboard_embedding test_agent_dashboard_actions test_agent_dashboard test_agent_v21 test_agent_policy test_agent_production test_agent_cinema test_agent_reflection -v`
 
 本次測試使用模擬的查證／媒體資料；包含實際 FFmpeg 編碼測試。正式 API 執行需在有既有金鑰和套件的環境驗收。
+
+## 自主待審影片模式（本機）
+
+`python agent_check.py produce --live`：續作最近任務；若無任務便自動選題開始。初篩及分鏡查證通過後自動生成圖片、固定品牌配音、雙語字幕與待審 MP4。已完成稿件可重用；不會將草稿記為人工核准。
+
+`python agent_check.py produce --live --new`：明確開始新影片，不重用最近任務。
+
+`python agent_check.py review`：離線顯示分鏡、中越對白、畫面、查證原文及待審影片路徑。
+
+`python agent_check.py weekly --live`：依 Asia/Taipei ISO 週建立或續作一項任務，同週完成後不重複製作。須由可持續運作且保存 data/、outputs/ 及安全環境變數的排程主機觸發；本指令本身不啟動背景排程。Codespaces 休眠時不會自動執行。
+
+草稿存放於 outputs/agent_drafts/<完整分鏡雜湊>/，全片及片尾標記「待審草稿・勿發布」，receipt 的 human_confirmed 為 false、ready_for_upload 為 false。正式審核、公開及外部平台操作與此流程分離；不自動宣稱查證正確。若初篩未通過、來源資格變更或固定角色設定缺失，仍停止並回報，而不是捏造核准。
