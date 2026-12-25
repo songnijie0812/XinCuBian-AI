@@ -96,7 +96,7 @@ def confirm_voices(base,*,operator=False,listened=False,brand_folder=DEFAULT_DIR
         return approve_voices(mapping,brand_folder,listened=True)
 
 
-def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,model="gpt-4.1-mini",brand_folder=DEFAULT_DIR):
+def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,model="gpt-4.1-mini",brand_folder=DEFAULT_DIR,previous_package_id=None):
     authorized(operator,confirmed)
     base=Path(base)
     with exclusive_operation(base):
@@ -105,8 +105,9 @@ def prepare_live(base,client,registry,run_id,*,operator=False,confirmed=False,mo
         source_check(run,registry)
         approved_reference(brand_folder)
         budget=ResponseBudget(client,2)
+        previous=get_package(base,previous_package_id) if previous_package_id else None
         package=prepare(budget,model,(base/"soul.md").read_text(encoding="utf-8")+load_skill_context(),run,registry,
-                        brand_folder=brand_folder,memory=base/"data"/"agent_reflections")
+                        brand_folder=brand_folder,memory=base/"data"/"agent_reflections",previous=previous)
         folder=base/"data"/"agent_storyboards";folder.mkdir(parents=True,exist_ok=True)
         path=folder/(package["sha256"]+".json")
         write_json(path,package)

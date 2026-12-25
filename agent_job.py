@@ -85,7 +85,7 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             if job["stage"]=="finished":
                 inspect_output(base,job["package_id"][:16])
                 return job
-            if job["stage"] in ("blocked","draft_blocked"):
+            if job["stage"]=="draft_blocked":
                 return job
             if not job.get("run_id"):
                 if offline:
@@ -121,10 +121,28 @@ def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=Fal
             package=get_package(base,job["package_id"])
             if package["content"].get("run_id")!=job["run_id"]:
                 raise ValueError("分鏡不屬於此任務")
+            while package["content"].get("status")=="blocked" and package["content"].get("screen_passed") is False:
+                errors = package["content"].get("report", {}).get("validation_errors", [])
+                for error in errors:
+                    on_event("查證未通過："+str(error)[:240])
+                if approval or not live or job.get("repair_attempts",0)>=2:
+                    mark("blocked","最終分鏡初篩未通過；停止生成影音，保留歷史分鏡")
+                    return job
+                old_id=job["package_id"]
+                job["repair_attempts"]=job.get("repair_attempts",0)+1
+                mark("repairing",f"第 {job['repair_attempts']}/2 次分鏡修正及重新查證（最多 2 次 GPT 呼叫）")
+                path,_=prepare_live(base,client,registry,job["run_id"],operator=True,confirmed=True,
+                                    model=model,brand_folder=brand_folder,previous_package_id=old_id)
+                job.setdefault("previous_packages",[]).append(old_id)
+                job["package_id"]=path.stem
+                mark("storyboard_saved","已保存修正分鏡與新的審核報告")
+                package=get_package(base,job["package_id"])
+                if package["content"].get("run_id")!=job["run_id"]:
+                    raise ValueError("修正分鏡不屬於此任務")
             try:
                 validate_package(package,job["package_id"])
             except (ValueError,TypeError,KeyError):
-                mark("blocked","最終分鏡初篩未通過；停止生成影音")
+                mark("blocked","分鏡完整性或查證驗證未通過；停止生成影音")
                 return job
             if not approval:
                 mark("awaiting_review","等待人工核對事實、翻譯與風險；核對碼："+job["package_id"])

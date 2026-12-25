@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from agent_production import digest, render, safe_plan, validate_package, validate_run
+from agent_production import digest, render, safe_plan, validate_package, validate_run, prepare
 from agent_sources_card import select_source
 from evidence_engine import build_index
 from agent_brand import register_reference, approve_voices, profile_sha, sha
@@ -85,6 +85,33 @@ class ProductionTests(unittest.TestCase):
         package["sha256"]=digest(package["content"])
         with self.assertRaises(ValueError):
             validate_package(package,package["sha256"])
+
+    def test_repair_uses_original_evidence_and_rescreens(self):
+        from types import SimpleNamespace
+        from agent_core import ResponseBudget
+        blocked=fixture(with_card=True)
+        old=blocked["content"]
+        draft="original fixture draft"
+        run={**old,"run_id":"a"*12,"topic":"fixture","draft":draft,
+             "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
+        old.update(status="blocked",screen_passed=False,run_id=run["run_id"],original_draft=draft)
+        blocked["sha256"]=digest(old)
+        calls=[]
+        def create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text=json.dumps(old["plan"],ensure_ascii=False))
+        budget=ResponseBudget(SimpleNamespace(responses=SimpleNamespace(create=create)),2)
+        review=fixture()["content"]["report"]
+        with patch("agent_production.approved_reference",return_value=(old["brand"],b"")),patch("video_gate.diagnose_sources",return_value=(run["sources"],[])),patch("video_gate.screen_script",return_value=(review,True)) as screen:
+            result=prepare(budget,"mock","fixture soul",run,None,previous=blocked)
+            self.assertIn("official_evidence",calls[0]["input"])
+            self.assertIn("original fixture draft",calls[0]["input"])
+            self.assertEqual(result["content"]["status"],"awaiting_human_review")
+            self.assertNotEqual(result["sha256"],blocked["sha256"])
+            self.assertEqual(screen.call_args.args[3],run["sources"])
+            self.assertEqual(screen.call_args.kwargs["evidence"],run["evidence"])
+            self.assertEqual(old["status"],"blocked")
+            validate_package(result,result["sha256"])
 
     def test_voice_choices(self):
         plan=fixture()["content"]["plan"]

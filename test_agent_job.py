@@ -19,9 +19,12 @@ def fake_run(base):
     path=folder/(run_id+".json");write_json(path,row);return path
 
 
-def fake_prepare(base,run_id):
+def fake_prepare(base,run_id,blocked=False):
     package=fixture(with_card=True)
     package["content"]["run_id"]=run_id
+    if blocked:
+        package["content"].update(status="blocked",screen_passed=False)
+        package["content"]["report"]["validation_errors"]=["fixture missing evidence ID"]
     package["sha256"]=digest(package["content"])
     folder=base/"data"/"agent_storyboards";folder.mkdir(parents=True,exist_ok=True)
     path=folder/(package["sha256"]+".json");write_json(path,package);return path,2
@@ -72,6 +75,40 @@ class JobTests(unittest.TestCase):
             with patch("agent_job.run_live",return_value=path),patch("agent_job.prepare_live") as prep:
                 result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
                 self.assertEqual(result["stage"],"draft_blocked");prep.assert_not_called()
+
+    def test_repair_saved_blocked_storyboard_and_stop_at_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            blocked,_=fake_prepare(base,path.stem,True)
+            # Simulate a job created by the previous version.
+            job.update(stage="blocked",run_id=path.stem,run_sha256=file_digest(path),package_id=blocked.stem)
+            write_json(base/"data"/"agent_jobs"/(job["job_id"]+".json"),job)
+            with patch("agent_job.run_live") as run,patch("agent_job.prepare_live",side_effect=lambda base,client,registry,rid,**kw:fake_prepare(base,rid)) as repair,patch("agent_job.render_reviewed") as render:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"awaiting_review")
+                self.assertEqual(result["previous_packages"],[blocked.stem])
+                self.assertEqual(result["repair_attempts"],1)
+                self.assertEqual(repair.call_args.kwargs["previous_package_id"],blocked.stem)
+                self.assertTrue(blocked.exists())
+                run.assert_not_called();render.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    advance(base,job["job_id"],None,None,confirmed=True,live=True,approval=blocked.stem,facts=True,language=True,risk=True,on_event=lambda _:None)
+                render.assert_not_called()
+
+    def test_repair_budget_persists_and_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            blocked,_=fake_prepare(base,path.stem,True)
+            with patch("agent_job.run_live",return_value=path),patch("agent_job.approved_reference"),patch("agent_job.prepare_live",return_value=(blocked,2)) as repair,patch("agent_job.render_reviewed") as render:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(result["stage"],"blocked")
+                self.assertEqual(result["repair_attempts"],2)
+                self.assertEqual(repair.call_count,3)
+                advance(base,job["job_id"],None,None,confirmed=True,live=True,on_event=lambda _:None)
+                self.assertEqual(repair.call_count,3)
+                render.assert_not_called()
 
     def test_interrupted_stage_retries_without_replanning(self):
         with tempfile.TemporaryDirectory() as tmp:

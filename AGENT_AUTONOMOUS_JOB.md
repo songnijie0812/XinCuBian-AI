@@ -14,7 +14,7 @@ Agent 由目標自行選題、搜尋、草擬、查證，成功後立即規劃�
 python agent_job.py status <任務ID>
 python agent_job.py resume <任務ID> --live
 ```
-上述指令在前置條件補齊後繼續；已保存的腳本不會重生。
+上述指令在前置條件補齊後繼續；已保存的腳本不會重生。若正式分鏡初篩未通過，正式模式會根據原腳本、原文與審核錯誤自主修正並獨立重新查證，整個任務最多修正兩次（每次最多兩次 GPT 請求）。舊分鏡與審核保留；耗盡預算或仍未通過時停止，不會自動核准。舊版已保存的 blocked 任務亦可 resume。
 
 人工閱讀 `data/agent_storyboards/<核對碼>.json` 中的完整分鏡、原文、審核及聲線，確認事實、翻譯與風險後：
 ```bash
@@ -26,7 +26,7 @@ python agent_job.py resume <任務ID> --live --approve <核對碼> --facts --lan
 - `soul.md`：身分與行為限制
 - `skills/agent_skills.json`：實際讀取的技能清單
 - `agent_core.py`：模型決策及技能派發
-- `data/agent_jobs/`：目標、階段、時間、己保存的任務與分鏡識別碼
+- `data/agent_jobs/`：目標、階段、時間、已保存的任務與分鏡識別碼
 - `data/agent_runs/`：LLM 決策事件與證據
 - `outputs/agent_reviewed/`：影片、聲音、片尾、品質暨雜湊紀錄
 
