@@ -1,0 +1,234 @@
+"""Agent V2.3: plan -> re-screen exact storyboard -> human approval -> local MP4.
+
+No uploads, no publishing. Paid API calls only through explicit CLI subcommands
+with --live. Local files are not an authenticated multi-user approval service.
+"""
+import argparse
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from agent_core import ResponseBudget
+
+BASE = Path(__file__).resolve().parent
+DURATION = 30
+VOICES = {"coral", "onyx", "sage", "alloy"}
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def file_digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def write_json(path, obj):
+    path = Path(path)
+    temp = path.with_suffix(".tmp.json")
+    temp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def load_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def validate_run(run):
+    from video_gate import check_evidence
+    if run.get("demo") is not False or run.get("status") != "awaiting_human_review":
+        raise ValueError("僅可規劃通過初篩的真實 Agent 任務；模擬結果不得製作正式影片。")
+    draft = run.get("draft")
+    if not isinstance(draft, str) or not draft.strip():
+        raise ValueError("缺少腳本")
+    if hashlib.sha256(draft.encode("utf-8")).hexdigest() != run.get("draft_sha256"):
+        raise ValueError("腳本已修改或為舊格式，需重新執行 Agent 查證。")
+    if not run.get("sources") or not run.get("evidence"):
+        raise ValueError("缺少完整原文，請重新執行新版 Agent。")
+    if not check_evidence(copy.deepcopy(run.get("report", {})), run["sources"], run["evidence"]):
+        raise ValueError("現有報告未通過原文索引驗證。")
+
+
+def storyboard_text(plan):
+    return json.dumps({"characters":plan["characters"], "scenes":plan["scenes"]}, ensure_ascii=False)
+
+
+def safe_plan(plan):
+    from visual_studio import normalize
+    if not isinstance(plan, dict):
+        raise ValueError("分鏡格式不正確")
+    clean = {"characters":plan.get("characters"), "scenes":[]}
+    for s in plan.get("scenes", []):
+        if not isinstance(s,dict):
+            raise ValueError("分鏡格式不正確")
+        scene = {k:s.get(k) for k in ("visual","speaker","dialogue","zh")}
+        if any(not isinstance(v,str) or not v.strip() for v in scene.values()):
+            raise ValueError("分鏡缺少內容")
+        if len(scene["dialogue"])>260 or len(scene["zh"])>120 or len(scene["visual"])>1200:
+            raise ValueError("分鏡文字超出上限")
+        clean["scenes"].append(scene)
+    clean = normalize(clean, DURATION)
+    proposed = plan.get("voice_choices", {})
+    speakers = list(dict.fromkeys(s["speaker"] for s in clean["scenes"]))
+    if not isinstance(proposed, dict) or set(proposed)!=set(speakers) or any(v not in VOICES for v in proposed.values()):
+        proposed = {name:("coral","onyx","sage","alloy")[i%4] for i,name in enumerate(speakers)}
+    clean["voice_choices"] = proposed
+    return clean
+
+
+def prepare(client, model, soul, run, registry):
+    from visual_studio import create_plan
+    from video_gate import diagnose_sources, screen_script
+    validate_run(run)
+    # 保留原任務的核准來源，拒絕已停權/撤銷的來源。
+    eligible, _ = diagnose_sources({"success":True,"sources":run["sources"]}, registry)
+    if {s["url"] for s in eligible}!={s["url"] for s in run["sources"]}:
+        raise ValueError("來源資格已變更，請重新查證。")
+    plan = safe_plan(create_plan(
+        client, model, run["draft"], DURATION, False,
+        soul=soul + "\n偏好有趣、圓潤可愛的原創虛構角色，不固定使用阿堯。"
+        "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
+        "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
+        character_type="AI 自動選擇",
+    ))
+    # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
+    report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
+    data = {"format":1, "run_id":run["run_id"], "topic":run["topic"], "original_draft":run["draft"],
+            "sources":run["sources"], "evidence":run["evidence"], "plan":plan, "report":report,
+            "screen_passed":bool(ok), "status":"awaiting_human_review" if ok else "blocked",
+            "demo":False}
+    return {"content":data, "sha256":digest(data)}
+
+
+def validate_package(package, approval):
+    from video_gate import check_evidence
+    data=package["content"]
+    if data.get("demo") is not False or data.get("status")!="awaiting_human_review" or data.get("screen_passed") is not True:
+        raise ValueError("分鏡未通過初篩，不得製作正式影片。")
+    actual = digest(data)
+    if actual != package.get("sha256") or actual != approval:
+        raise ValueError("分鏡、證據或審核資料已修改；請重新規劃與人工確認。")
+    if safe_plan(data["plan"]) != data["plan"]:
+        raise ValueError("分鏡或聲線已變更。")
+    if not check_evidence(copy.deepcopy(data["report"]), data["sources"], data["evidence"]):
+        raise ValueError("審核證據 ID 無效。")
+    return data
+
+
+def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print):
+    from visual_studio import make_image
+    from media_engine import compose, duration, font_path, vietnamese_font_path, voice, ffmpeg
+    data=validate_package(package, approval)
+    plan=data["plan"]
+    # 環境檢查在付費操作前；缺中文字型時不要浪費圖片與配音額度。
+    font_path(); vietnamese_font_path(); ffmpeg()
+    from PIL import Image
+    folder=Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    marker=folder/"approval.json"
+    if marker.exists() and load_json(marker).get("sha256")!=approval:
+        raise ValueError("輸出資料夾屬於不同分鏡。")
+    if not marker.exists() and any(folder.iterdir()):
+        raise ValueError("輸出資料夾已有未綁定的檔案。")
+    write_json(marker, {"sha256":approval, "human_confirmed":True})
+    write_json(folder/"storyboard.json", {"demo":False,"duration":DURATION,**plan})
+    used=0
+    def charge():
+        nonlocal used
+        if used>=max_calls:
+            raise RuntimeError("已達本次影音 API 呼叫上限；已完成素材保留。")
+        used+=1
+    def image_file(path,prompt,reference=None):
+        if path.exists():
+            try:
+                with Image.open(path) as im:
+                    im.verify()
+                return
+            except (OSError,ValueError):
+                path.unlink()
+        charge()
+        temp=path.with_suffix(".tmp.png")
+        make_image(client,prompt,temp,reference)
+        with Image.open(temp) as im:
+            im.verify()
+        temp.replace(path)
+    style="明亮溫暖的原創3D卡通，生動可愛、尊重文化、虛構角色、直式構圖、無文字與水印。"
+    ref=folder/"characters.png"
+    image_file(ref, style+"完整角色設定："+plan["characters"])
+    for scene in plan["scenes"]:
+        n=scene["id"]
+        log(f"準備第 {n} 幕素材")
+        image_file(folder/f"scene_{n:02}.png",style+plan["characters"]+"；維持參考圖角色一致。"+scene["visual"],ref)
+        path=folder/f"voice_{n:02}.wav"
+        if path.exists():
+            try:
+                duration(path)
+                continue
+            except (ValueError,RuntimeError,OSError):
+                path.unlink()
+        charge()
+        temp=path.with_suffix(".tmp.wav")
+        voice(client,scene["dialogue"],plan["voice_choices"][scene["speaker"]],temp)
+        duration(temp)
+        temp.replace(path)
+    output, seconds=compose(folder,plan,False,mode)
+    receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
+             "seconds":seconds,"api_calls_this_run":used,"published":False,
+             "ready_for_upload":False,"status":"awaiting_final_video_review"}
+    write_json(folder/"render_receipt.json",receipt)
+    return output,receipt
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    sub=p.add_subparsers(dest="command", required=True)
+    prep=sub.add_parser("prepare",help="規劃並重新初篩分鏡（需 API）")
+    prep.add_argument("run",type=Path)
+    prep.add_argument("--live",action="store_true",required=True)
+    prep.add_argument("--model",default="gpt-4.1-mini")
+    rend=sub.add_parser("render",help="人工核對後自主生成圖片、語音與 MP4（需 API）")
+    rend.add_argument("package",type=Path)
+    rend.add_argument("--approve",required=True,help="核對完整分鏡與證據後輸入本次 SHA-256")
+    rend.add_argument("--live",required=True,action="store_true")
+    rend.add_argument("--max-calls",type=int,choices=range(1,14),default=13,metavar="1-13")
+    rend.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
+    args=p.parse_args()
+    try:
+        if args.command=="prepare":
+            run=load_json(args.run); validate_run(run)
+        else:
+            package=load_json(args.package); validate_package(package,args.approve)
+        from dotenv import load_dotenv
+        from openai import OpenAI
+        load_dotenv(BASE/".env")
+        if not os.getenv("OPENAI_API_KEY","").strip():
+            raise ValueError("缺少安全環境變數 OPENAI_API_KEY")
+        client=OpenAI(timeout=120,max_retries=0)
+        if args.command=="prepare":
+            from sqlite_source_registry import SQLiteSourceRegistry
+            budget=ResponseBudget(client,2)
+            pkg=prepare(budget,args.model,(BASE/"soul.md").read_text(encoding="utf-8"),run,SQLiteSourceRegistry())
+            folder=BASE/"data"/"agent_storyboards"; folder.mkdir(parents=True,exist_ok=True)
+            out=folder/f"{pkg['sha256']}.json"; write_json(out,pkg)
+            print(f"狀態：{pkg['content']['status']}\n原文及分鏡：{out}\n核對碼：{pkg['sha256']}\nAPI 呼叫：{budget.used}")
+            return 0 if pkg["content"]["screen_passed"] else 2
+        # 重新核對來源資格；禁止沿用已撤銷的來源。
+        from sqlite_source_registry import SQLiteSourceRegistry
+        from video_gate import diagnose_sources
+        content=package["content"]
+        eligible,_=diagnose_sources({"success":True,"sources":content["sources"]},SQLiteSourceRegistry())
+        if {s["url"] for s in eligible}!={s["url"] for s in content["sources"]}:
+            raise ValueError("來源資格已變更，請重新查證。")
+        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode)
+        print(f"完成：{out}\n長度：{receipt['seconds']:.1f}秒｜待人工最終看片")
+        return 0
+    except Exception as e:
+        print("已停止："+type(e).__name__ + (f"：{e}" if isinstance(e,ValueError) else "；已完成素材保留。"))
+        return 2
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
