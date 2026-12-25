@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -110,12 +111,23 @@ class ProductionTests(unittest.TestCase):
             self.assertTrue(output.is_file())
             self.assertGreater(output.stat().st_size,1000)
             self.assertGreaterEqual(receipt["seconds"],30)
+            if shutil.which("ffprobe"):
+                probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(output)]))
+                self.assertAlmostEqual(float(probe["format"]["duration"]),receipt["seconds"],delta=0.5)
+                self.assertEqual({s["codec_type"] for s in probe["streams"]},{"video","audio"})
+                for stream in probe["streams"]:
+                    self.assertAlmostEqual(float(stream["duration"]),receipt["seconds"],delta=0.5)
             self.assertEqual(receipt["api_calls_this_run"],8)
             self.assertFalse(receipt["ready_for_upload"])
             self.assertFalse(receipt["published"])
             # Restart with same approval: reuse assets without new paid calls.
             _,again=render(None,package,package["sha256"],output_folder,max_calls=0,log=lambda _:None,brand_folder=brand_folder)
             self.assertEqual(again["api_calls_this_run"],0)
+            before=list(calls)
+            _,redone=render(None,package,package["sha256"],output_folder,max_calls=1,redo_voice=[2],log=lambda _:None,brand_folder=brand_folder)
+            self.assertEqual(calls[len(before):],["voice"])
+            self.assertEqual(redone["api_calls_this_run"],1)
+            self.assertTrue((output_folder/"quality_report.json").is_file())
             self.assertEqual((output_folder/"characters.png").read_bytes(),approved_art())
             (brand_folder/"reference.png").write_bytes(b"modified")
             with self.assertRaises(ValueError):

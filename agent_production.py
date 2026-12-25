@@ -13,6 +13,8 @@ from pathlib import Path
 from agent_core import ResponseBudget
 from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
+from agent_cinema import scene_direction, DIRECTOR_PROMPT
+from agent_quality import inspect_plan
 
 BASE = Path(__file__).resolve().parent
 DURATION = 30
@@ -63,7 +65,8 @@ def safe_plan(plan):
     if not isinstance(plan, dict):
         raise ValueError("分鏡格式不正確")
     clean = {"characters":plan.get("characters"), "scenes":[]}
-    for s in plan.get("scenes", []):
+    raw_scenes=plan.get("scenes", [])
+    for i,s in enumerate(raw_scenes):
         if not isinstance(s,dict):
             raise ValueError("分鏡格式不正確")
         scene = {k:s.get(k) for k in ("visual","speaker","dialogue","zh")}
@@ -71,7 +74,8 @@ def safe_plan(plan):
             raise ValueError("分鏡缺少內容")
         if len(scene["dialogue"])>260 or len(scene["zh"])>120 or len(scene["visual"])>1200:
             raise ValueError("分鏡文字超出上限")
-        clean["scenes"].append(scene)
+        scene.update({k:s[k] for k in ("beat","shot","motion") if k in s})
+        clean["scenes"].append(scene_direction(scene,i,len(raw_scenes)))
     clean = normalize(clean, DURATION)
     proposed = plan.get("voice_choices", {})
     speakers = list(dict.fromkeys(s["speaker"] for s in clean["scenes"]))
@@ -93,7 +97,7 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
         raise ValueError("來源資格已變更，請重新查證。")
     plan = safe_plan(create_plan(
         client, model, run["draft"], DURATION, False,
-        soul=soul + "\n" + brand_prompt() + "\n"
+        soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + "\n"
         "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
         "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
         cast={"id": brand["id"], "description": brand["description"],
@@ -107,7 +111,7 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
     data = {"format":1, "run_id":run["run_id"], "topic":run["topic"], "original_draft":run["draft"],
             "sources":run["sources"], "evidence":run["evidence"], "plan":plan, "report":report, "brand":binding,
-            "screen_passed":bool(ok), "status":"awaiting_human_review" if ok else "blocked",
+            "quality_preview":inspect_plan(plan),"screen_passed":bool(ok), "status":"awaiting_human_review" if ok else "blocked",
             "demo":False}
     return {"content":data, "sha256":digest(data)}
 
@@ -128,11 +132,17 @@ def validate_package(package, approval):
     return data
 
 
-def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR):
+def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR, redo_voice=()):
     from visual_studio import make_image
-    from media_engine import compose, duration, font_path, vietnamese_font_path, voice, ffmpeg
+    from media_engine import duration, font_path, vietnamese_font_path, voice, ffmpeg
+    from agent_cinema import compose
     data=validate_package(package, approval)
     plan=data["plan"]
+    redo_voice=set(redo_voice)
+    if not redo_voice <= {s["id"] for s in plan["scenes"]}:
+        raise ValueError("指定重做配音的幕號不存在")
+    if len(redo_voice)>max_calls:
+        raise ValueError("重做配音數量超出本次額度")
     binding, ref_bytes = approved_reference(brand_folder)
     if binding != data["brand"]:
         raise ValueError("本次角色參考圖與審核版本不同。")
@@ -148,6 +158,8 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         raise ValueError("輸出資料夾已有未綁定的檔案。")
     write_json(marker, {"sha256":approval, "human_confirmed":True})
     write_json(folder/"storyboard.json", {"demo":False,"duration":DURATION,**plan})
+    # A retry may change the output: invalidate the old receipt before any work.
+    (folder/"render_receipt.json").unlink(missing_ok=True)
     used=0
     def charge():
         nonlocal used
@@ -168,7 +180,7 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         with Image.open(temp) as im:
             im.verify()
         temp.replace(path)
-    style="明亮溫暖的原創3D卡通，生動可愛、尊重文化、虛構角色、直式構圖、無文字與水印。"
+    style="明亮溫暖的半寫實電影級成年人物、自然表情、尊重文化、虛構角色、直式構圖、無文字與水印。"
     ref=folder/"characters.png"
     if ref.exists() and file_digest(ref) != binding["image_sha256"]:
         raise ValueError("輸出資料夾內角色參考圖已改動。")
@@ -177,9 +189,9 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     for scene in plan["scenes"]:
         n=scene["id"]
         log(f"準備第 {n} 幕素材")
-        image_file(folder/f"scene_{n:02}.png",style+plan["characters"]+"；維持參考圖角色一致。"+scene["visual"],ref)
+        image_file(folder/f"scene_{n:02}.png",style+plan["characters"]+"；維持參考圖角色一致。"+"。景別："+scene["shot"]+"。"+scene["visual"],ref)
         path=folder/f"voice_{n:02}.wav"
-        if path.exists():
+        if path.exists() and n not in redo_voice:
             try:
                 duration(path)
                 continue
@@ -191,6 +203,8 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         duration(temp)
         temp.replace(path)
     output, seconds=compose(folder,plan,False,mode)
+    quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"))
+    write_json(folder/"quality_report.json",quality)
     receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
              "seconds":seconds,"api_calls_this_run":used,"published":False,
              "brand_reference_sha256":binding["image_sha256"],
@@ -211,6 +225,7 @@ def main():
     rend.add_argument("--approve",required=True,help="核對完整分鏡與證據後輸入本次 SHA-256")
     rend.add_argument("--live",required=True,action="store_true")
     rend.add_argument("--max-calls",type=int,choices=range(1,14),default=13,metavar="1-13")
+    rend.add_argument("--redo-voice",type=int,action="append",default=[],help="重做指定幕的配音，不重生圖片")
     rend.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
     args=p.parse_args()
     try:
@@ -239,7 +254,7 @@ def main():
         eligible,_=diagnose_sources({"success":True,"sources":content["sources"]},SQLiteSourceRegistry())
         if {s["url"] for s in eligible}!={s["url"] for s in content["sources"]}:
             raise ValueError("來源資格已變更，請重新查證。")
-        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode)
+        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode,redo_voice=args.redo_voice)
         print(f"完成：{out}\n長度：{receipt['seconds']:.1f}秒｜待人工最終看片")
         return 0
     except Exception as e:
