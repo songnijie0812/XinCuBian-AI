@@ -11,17 +11,17 @@ from test_agent_production import fixture, approved_art
 class PolicyTests(unittest.TestCase):
     def test_preferences_and_safety(self):
         p = load_policy()
-        self.assertEqual(p["episode_interval_days"], 7)
+        self.assertEqual(p["episode_interval_days"], 1)
         self.assertFalse(p["scheduler_enabled"])
         self.assertEqual(p["publication"]["target_privacy"], "private")
         self.assertTrue(p["publication"]["public_requires_human"])
         self.assertFalse(p["publication"]["external_actions_enabled"])
 
-    def test_weekly(self):
+    def test_daily(self):
         last = "2026-12-18T10:00:00+08:00"
         self.assertTrue(weekly_due(None))
-        self.assertFalse(weekly_due(last, datetime(2026,12,25,1,59,tzinfo=timezone.utc)))
-        self.assertTrue(weekly_due(last, datetime(2026,12,25,2,0,tzinfo=timezone.utc)))
+        self.assertFalse(weekly_due(last, datetime(2026,12,19,1,59,tzinfo=timezone.utc)))
+        self.assertTrue(weekly_due(last, datetime(2026,12,19,2,0,tzinfo=timezone.utc)))
         with self.assertRaises(ValueError):
             weekly_due("2026-12-18T10:00:00")
 
