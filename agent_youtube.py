@@ -19,6 +19,16 @@ class YouTubeSkills:
         self.channel_id=channel_id
         self.media_factory=media_factory or self._media
 
+    @classmethod
+    def for_configured_channel(cls, service, media_factory=None):
+        """Bind an already-authorized service to the configured channel and verify it.
+        This neither creates OAuth credentials nor performs writes.
+        """
+        from agent_policy import load_policy
+        skill=cls(service,load_policy()["youtube_channel_id"],media_factory)
+        skill.verify_channel()
+        return skill
+
     @staticmethod
     def _media(path):
         from googleapiclient.http import MediaFileUpload
