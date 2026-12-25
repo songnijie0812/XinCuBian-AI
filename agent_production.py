@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 
 from agent_core import ResponseBudget
+from agent_brand import DEFAULT_DIR, reference, check_brand_plan
+from agent_policy import brand_prompt
 
 BASE = Path(__file__).resolve().parent
 DURATION = 30
@@ -79,25 +81,31 @@ def safe_plan(plan):
     return clean
 
 
-def prepare(client, model, soul, run, registry):
+def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
     from visual_studio import create_plan
     from video_gate import diagnose_sources, screen_script
     validate_run(run)
+    binding, _ = reference(brand_folder)
+    brand = binding["profile"]
     # 保留原任務的核准來源，拒絕已停權/撤銷的來源。
     eligible, _ = diagnose_sources({"success":True,"sources":run["sources"]}, registry)
     if {s["url"] for s in eligible}!={s["url"] for s in run["sources"]}:
         raise ValueError("來源資格已變更，請重新查證。")
     plan = safe_plan(create_plan(
         client, model, run["draft"], DURATION, False,
-        soul=soul + "\n偏好有趣、圓潤可愛的原創虛構角色，不固定使用阿堯。"
+        soul=soul + "\n" + brand_prompt() + "\n"
         "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
         "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
-        character_type="AI 自動選擇",
+        cast={"id": brand["id"], "description": brand["description"],
+              "voices": json.dumps({brand["name_zh"]: brand["voice"]})},
     ))
+    if brand["name_zh"] in plan["voice_choices"]:
+        plan["voice_choices"][brand["name_zh"]] = brand["voice"]
+    check_brand_plan(plan, binding)
     # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
     data = {"format":1, "run_id":run["run_id"], "topic":run["topic"], "original_draft":run["draft"],
-            "sources":run["sources"], "evidence":run["evidence"], "plan":plan, "report":report,
+            "sources":run["sources"], "evidence":run["evidence"], "plan":plan, "report":report, "brand":binding,
             "screen_passed":bool(ok), "status":"awaiting_human_review" if ok else "blocked",
             "demo":False}
     return {"content":data, "sha256":digest(data)}
@@ -113,16 +121,20 @@ def validate_package(package, approval):
         raise ValueError("分鏡、證據或審核資料已修改；請重新規劃與人工確認。")
     if safe_plan(data["plan"]) != data["plan"]:
         raise ValueError("分鏡或聲線已變更。")
+    check_brand_plan(data["plan"], data.get("brand"))
     if not check_evidence(copy.deepcopy(data["report"]), data["sources"], data["evidence"]):
         raise ValueError("審核證據 ID 無效。")
     return data
 
 
-def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print):
+def render(client, package, approval, folder, *, max_calls=13, mode="快速", log=print, brand_folder=DEFAULT_DIR):
     from visual_studio import make_image
     from media_engine import compose, duration, font_path, vietnamese_font_path, voice, ffmpeg
     data=validate_package(package, approval)
     plan=data["plan"]
+    binding, ref_bytes = reference(brand_folder)
+    if binding != data["brand"]:
+        raise ValueError("本次角色參考圖與審核版本不同。")
     # 環境檢查在付費操作前；缺中文字型時不要浪費圖片與配音額度。
     font_path(); vietnamese_font_path(); ffmpeg()
     from PIL import Image
@@ -157,7 +169,10 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         temp.replace(path)
     style="明亮溫暖的原創3D卡通，生動可愛、尊重文化、虛構角色、直式構圖、無文字與水印。"
     ref=folder/"characters.png"
-    image_file(ref, style+"完整角色設定："+plan["characters"])
+    if ref.exists() and file_digest(ref) != binding["image_sha256"]:
+        raise ValueError("輸出資料夾內角色參考圖已改動。")
+    if not ref.exists():
+        ref.write_bytes(ref_bytes)
     for scene in plan["scenes"]:
         n=scene["id"]
         log(f"準備第 {n} 幕素材")
@@ -177,6 +192,7 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     output, seconds=compose(folder,plan,False,mode)
     receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
              "seconds":seconds,"api_calls_this_run":used,"published":False,
+             "brand_reference_sha256":binding["image_sha256"],
              "ready_for_upload":False,"status":"awaiting_final_video_review"}
     write_json(folder/"render_receipt.json",receipt)
     return output,receipt
