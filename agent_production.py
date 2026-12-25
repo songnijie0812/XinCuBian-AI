@@ -13,7 +13,7 @@ from pathlib import Path
 from agent_core import ResponseBudget
 from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
-from agent_cinema import scene_direction, DIRECTOR_PROMPT
+from agent_cinema import scene_direction, DIRECTOR_PROMPT, SOURCE_CARD_SECONDS
 from agent_quality import inspect_plan
 from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
 from agent_sources_card import select_source, make_card
@@ -62,10 +62,12 @@ def storyboard_text(plan):
     return json.dumps({"characters":plan["characters"], "scenes":plan["scenes"]}, ensure_ascii=False)
 
 
-def safe_plan(plan):
+def safe_plan(plan, narrative_seconds=DURATION):
     from visual_studio import normalize
     if not isinstance(plan, dict):
         raise ValueError("分鏡格式不正確")
+    if narrative_seconds not in (DURATION, DURATION-SOURCE_CARD_SECONDS):
+        raise ValueError("分鏡時間設定不合法")
     clean = {"characters":plan.get("characters"), "scenes":[]}
     raw_scenes=plan.get("scenes", [])
     for i,s in enumerate(raw_scenes):
@@ -78,7 +80,7 @@ def safe_plan(plan):
             raise ValueError("分鏡文字超出上限")
         scene.update({k:s[k] for k in ("beat","shot","motion") if k in s})
         clean["scenes"].append(scene_direction(scene,i,len(raw_scenes)))
-    clean = normalize(clean, DURATION)
+    clean = normalize(clean, narrative_seconds)
     proposed = plan.get("voice_choices", {})
     speakers = list(dict.fromkeys(s["speaker"] for s in clean["scenes"]))
     if not isinstance(proposed, dict) or set(proposed)!=set(speakers) or any(v not in VOICES for v in proposed.values()):
@@ -97,21 +99,23 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
     eligible, _ = diagnose_sources({"success":True,"sources":run["sources"]}, registry)
     if {s["url"] for s in eligible}!={s["url"] for s in run["sources"]}:
         raise ValueError("來源資格已變更，請重新查證。")
+    narrative_seconds = DURATION-SOURCE_CARD_SECONDS if select_source(run["report"],run["sources"],run["evidence"]) else DURATION
     plan = safe_plan(create_plan(
-        client, model, run["draft"], DURATION, False,
+        client, model, run["draft"], narrative_seconds, False,
         soul=soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + "\n"
         "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
         "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
         cast={"id": brand["id"], "description": brand["description"],
               "voices": json.dumps(binding["voices"])},
-    ))
+    ), narrative_seconds)
     for name, voice_id in binding["voices"].items():
         if name in plan["voice_choices"]:
             plan["voice_choices"][name] = voice_id
     check_brand_plan(plan, binding)
     # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
-    data = {"format":1, "run_id":run["run_id"], "topic":run["topic"], "original_draft":run["draft"],
+    card=select_source(report,run["sources"],run["evidence"]) if ok else None
+    data = {"format":2,"narrative_seconds":narrative_seconds,"source_card":card, "run_id":run["run_id"], "topic":run["topic"], "original_draft":run["draft"],
             "sources":run["sources"], "evidence":run["evidence"], "plan":plan, "report":report, "brand":binding,
             "quality_preview":inspect_plan(plan),"screen_passed":bool(ok), "status":"awaiting_human_review" if ok else "blocked",
             "demo":False}
@@ -126,11 +130,16 @@ def validate_package(package, approval):
     actual = digest(data)
     if actual != package.get("sha256") or actual != approval:
         raise ValueError("分鏡、證據或審核資料已修改；請重新規劃與人工確認。")
-    if safe_plan(data["plan"]) != data["plan"]:
+    if data.get("format",1) not in (1,2):
+        raise ValueError("不支援的分鏡版本")
+    narrative_seconds = data.get("narrative_seconds",DURATION) if data.get("format")==2 else DURATION
+    if safe_plan(data["plan"], narrative_seconds) != data["plan"]:
         raise ValueError("分鏡或聲線已變更。")
     check_brand_plan(data["plan"], data.get("brand"))
     if not check_evidence(copy.deepcopy(data["report"]), data["sources"], data["evidence"]):
         raise ValueError("審核證據 ID 無效。")
+    if data.get("format")==2 and ("source_card" not in data or data["source_card"] != select_source(data["report"],data["sources"],data["evidence"])):
+        raise ValueError("片尾來源與核准證據索引不符")
     return data
 
 
@@ -159,7 +168,8 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     if not marker.exists() and any(folder.iterdir()):
         raise ValueError("輸出資料夾已有未綁定的檔案。")
     write_json(marker, {"sha256":approval, "human_confirmed":True})
-    write_json(folder/"storyboard.json", {"demo":False,"duration":DURATION,**plan})
+    narrative_seconds=data.get("narrative_seconds",DURATION) if data.get("format")==2 else DURATION
+    write_json(folder/"storyboard.json", {"demo":False,"duration":narrative_seconds,**plan})
     # A retry may change the output: invalidate the old receipt before any work.
     (folder/"render_receipt.json").unlink(missing_ok=True)
     # Generate the optional still card before any paid media calls.
@@ -211,12 +221,19 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         voice(client,scene["dialogue"],plan["voice_choices"][scene["speaker"]],temp)
         duration(temp)
         temp.replace(path)
-    output, seconds=compose(folder,plan,False,mode)
-    quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"))
+    # Old approvals did not include the new embedded end card. Keep their video unchanged.
+    embed_card=bool(card and data.get("format")==2)
+    output, seconds=compose(folder,plan,False,mode,source_card=folder/"source_card.png" if embed_card else None)
+    quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"),target_seconds=DURATION,
+                         source_card_seconds=SOURCE_CARD_SECONDS if embed_card else 0)
     write_json(folder/"quality_report.json",quality)
     receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
              "seconds":seconds,"quality_sha256":file_digest(folder/"quality_report.json"),
-             "source_card": "source_card.png" if card else None, "api_calls_this_run":used,"published":False,
+             "source_card": "source_card.png" if card else None,
+             "source_card_seconds":SOURCE_CARD_SECONDS if embed_card else 0,
+             "source_card_sha256":file_digest(folder/"source_card.png") if card else None,
+             "source_manifest_sha256":file_digest(folder/"source_card.json") if card else None,
+             "api_calls_this_run":used,"published":False,
              "brand_reference_sha256":binding["image_sha256"],
              "ready_for_upload":False,"status":"awaiting_final_video_review"}
     write_json(folder/"render_receipt.json",receipt)
@@ -235,7 +252,9 @@ def main():
     rend=sub.add_parser("render",help="人工核對後自主生成圖片、語音與 MP4（需 API）")
     rend.add_argument("package",type=Path)
     rend.add_argument("--approve",required=True,help="核對完整分鏡與證據後輸入本次 SHA-256")
-    rend.add_argument("--live",required=True,action="store_true")
+    render_mode=rend.add_mutually_exclusive_group(required=True)
+    render_mode.add_argument("--live",action="store_true")
+    render_mode.add_argument("--offline",action="store_true",help="只使用已存在的圖片與配音重新編碼，零 API")
     rend.add_argument("--max-calls",type=int,choices=range(1,14),default=13,metavar="1-13")
     rend.add_argument("--redo-voice",type=int,action="append",default=[],help="重做指定幕的配音，不重生圖片")
     rend.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
@@ -248,9 +267,12 @@ def main():
         from dotenv import load_dotenv
         from openai import OpenAI
         load_dotenv(BASE/".env")
-        if not os.getenv("OPENAI_API_KEY","").strip():
+        offline=args.command=="render" and args.offline
+        if offline and args.redo_voice:
+            raise ValueError("離線模式不得重做配音")
+        if not offline and not os.getenv("OPENAI_API_KEY","").strip():
             raise ValueError("缺少安全環境變數 OPENAI_API_KEY")
-        client=OpenAI(timeout=120,max_retries=0)
+        client=None if offline else OpenAI(timeout=120,max_retries=0)
         if args.command=="prepare":
             from sqlite_source_registry import SQLiteSourceRegistry
             budget=ResponseBudget(client,2)
@@ -266,7 +288,7 @@ def main():
         eligible,_=diagnose_sources({"success":True,"sources":content["sources"]},SQLiteSourceRegistry())
         if {s["url"] for s in eligible}!={s["url"] for s in content["sources"]}:
             raise ValueError("來源資格已變更，請重新查證。")
-        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=args.max_calls,mode=args.mode,redo_voice=args.redo_voice,memory=DEFAULT_MEMORY)
+        out,receipt=render(client,package,args.approve,BASE/"outputs"/"agent_reviewed"/args.approve[:16],max_calls=0 if offline else args.max_calls,mode=args.mode,redo_voice=args.redo_voice,memory=DEFAULT_MEMORY)
         print(f"完成：{out}\n長度：{receipt['seconds']:.1f}秒｜待人工最終看片")
         return 0
     except Exception as e:

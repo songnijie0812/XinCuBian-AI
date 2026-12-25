@@ -10,6 +10,7 @@ from unittest.mock import patch
 import wave
 
 from agent_production import digest, render, safe_plan, validate_package, validate_run
+from agent_sources_card import select_source
 from evidence_engine import build_index
 from agent_brand import register_reference, approve_voices, profile_sha, sha
 from agent_policy import BASE, load_policy
@@ -26,7 +27,7 @@ def approved_art():
     return (BASE/load_policy()["brand"]["reference_path"]).read_bytes()
 
 
-def fixture():
+def fixture(with_card=False):
     # Synthetic fixture never to be used in a public informational video.
     sources=[{"url":"https://fixture.gov.tw/test"}]
     evidence=[{"url":sources[0]["url"],"text":"fixture synthetic evidence "*20}]
@@ -40,6 +41,9 @@ def fixture():
     plan["voice_choices"]={"Mai":"coral","Minh":"onyx"}
     content={"brand":binding,"plan":plan,"sources":sources,"evidence":evidence,"report":report,
              "status":"awaiting_human_review","screen_passed":True,"demo":False}
+    if with_card:
+        content.update(format=2,narrative_seconds=25,source_card=select_source(report,sources,evidence))
+        content["plan"]=safe_plan(plan,25)
     return {"content":content,"sha256":digest(content)}
 
 
@@ -74,6 +78,14 @@ class ProductionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_run(run)
 
+    def test_card_bound_to_approval(self):
+        package=fixture(with_card=True)
+        self.assertEqual(validate_package(package,package["sha256"])["plan"]["scenes"][-1]["end"],25)
+        package["content"]["source_card"]["url"]="https://other.gov.tw/"
+        package["sha256"]=digest(package["content"])
+        with self.assertRaises(ValueError):
+            validate_package(package,package["sha256"])
+
     def test_voice_choices(self):
         plan=fixture()["content"]["plan"]
         plan["voice_choices"]={"Mai":"unknown"}
@@ -88,7 +100,7 @@ class ProductionTests(unittest.TestCase):
             media_engine.vietnamese_font_path()
         except RuntimeError as exc:
             self.skipTest(str(exc))
-        package=fixture()
+        package=fixture(with_card=True)
         calls=[]
         def image(client,prompt,path,reference=None):
             calls.append("image")
@@ -110,7 +122,20 @@ class ProductionTests(unittest.TestCase):
             output,receipt=render(None,package,package["sha256"],output_folder,log=lambda _:None,brand_folder=brand_folder)
             self.assertTrue(output.is_file())
             self.assertGreater(output.stat().st_size,1000)
-            self.assertGreaterEqual(receipt["seconds"],30)
+            self.assertAlmostEqual(receipt["seconds"],30,delta=0.5)
+            self.assertEqual(receipt["source_card_seconds"],5)
+            timeline=json.loads((output_folder/"actual_timeline.json").read_text())
+            self.assertEqual(timeline[-1]["id"],"source_card")
+            self.assertAlmostEqual(timeline[-1]["end"]-timeline[-1]["start"],5)
+            self.assertNotIn("timing_overrun",json.loads((output_folder/"quality_report.json").read_text())["codes"])
+            # Check an actual decoded frame from the final MP4, not just the intermediate PNG.
+            frame=base/"final_frame.png"
+            subprocess.check_call(["ffmpeg","-v","error","-y","-ss",str(receipt["seconds"]-2),"-i",str(output),"-frames:v","1",str(frame)])
+            from PIL import ImageChops,ImageStat
+            with Image.open(frame) as decoded, Image.open(output_folder/"source_card.png") as card:
+                expected=card.resize(decoded.size,Image.Resampling.NEAREST).convert("RGB")
+                diff=ImageStat.Stat(ImageChops.difference(decoded.convert("RGB"),expected)).mean
+                self.assertLess(max(diff),12)
             if shutil.which("ffprobe"):
                 probe=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(output)]))
                 self.assertAlmostEqual(float(probe["format"]["duration"]),receipt["seconds"],delta=0.5)

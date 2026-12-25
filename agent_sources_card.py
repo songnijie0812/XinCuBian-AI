@@ -52,8 +52,8 @@ def make_card(card, out):
     small = ImageFont.truetype(vietnamese_font_path(), 22)
     green = "#174b36"
     d.text((360,170),"新厝邊 AI",font=zh,fill=green,anchor="mm")
-    d.text((360,260),"官方參考資料",font=zh,fill=green,anchor="mm")
-    d.text((360,315),"Nguồn tham khảo chính thức",font=vi,fill=green,anchor="mm")
+    d.text((360,260),"官方參考資料之一",font=zh,fill=green,anchor="mm")
+    d.text((360,315),"Một nguồn tham khảo chính thức",font=vi,fill=green,anchor="mm")
     left, top = (720-width)//2, 390
     d.rectangle((left,top,left+width-1,top+width-1),fill="white")
     for y,row in enumerate(qr.modules):

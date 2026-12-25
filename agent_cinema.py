@@ -9,6 +9,7 @@ import unicodedata
 MOTIONS = ("push_in", "pull_back", "pan_left", "pan_right", "still")
 BEATS = ("hook", "problem", "discovery", "resolution", "takeaway")
 SHOT_TYPES = ("wide", "medium", "close_up", "detail")
+SOURCE_CARD_SECONDS = 5
 
 DIRECTOR_PROMPT = """
 採電影化生活短劇：前3秒以具體可視化問題吸引注意，不用空洞標題或台詞。
@@ -87,11 +88,19 @@ def caption_overlay(scene, output, demo, size):
     frame.resize(size,Image.Resampling.LANCZOS).save(output)
 
 
-def compose(folder, plan, demo, mode="快速"):
+def compose(folder, plan, demo, mode="快速", *, source_card=None):
     from PIL import Image,ImageOps
     from media_engine import normalize_audio, run
     size,fps,preset={"快速":((480,854),15,"ultrafast"),"標準":((720,1280),24,"veryfast"),"高畫質":((1080,1920),24,"fast")}[mode]
     folder=Path(folder); clips=[]; timeline=[]; cursor=0.0
+    if source_card is not None:
+        if demo:
+            raise ValueError("虛構測試不得插入官方資料片尾卡")
+        source_card=Path(source_card)
+        with Image.open(source_card) as im:
+            if im.size != (720,1280):
+                raise ValueError("片尾卡尺寸異常")
+            im.verify()
     for s in plan["scenes"]:
         n=s["id"]
         seconds_audio=normalize_audio(folder/f"voice_{n:02}.wav",folder/f"voice_{n:02}_normalized.wav")
@@ -111,6 +120,21 @@ def compose(folder, plan, demo, mode="快速"):
              "-threads","2","-c:a","aac","-ar","48000","-ac","2","-af","apad",tmp])
         tmp.replace(clip); clips.append(clip)
         timeline.append({"id":n,"start":cursor,"end":cursor+seconds,"audio_seconds":seconds_audio,"motion":s.get("motion","still")})
+        cursor+=seconds
+    if source_card is not None:
+        # Static high-contrast QR, with its own finite silent AAC stream.
+        # Match all narrative stream settings so concat does not drop audio.
+        clip=folder/"clip_source_card.mp4"; tmp=clip.with_suffix(".tmp.mp4")
+        seconds=SOURCE_CARD_SECONDS
+        run(["-loop","1","-framerate",str(fps),"-i",source_card,
+             "-f","lavfi","-i","anullsrc=channel_layout=stereo:sample_rate=48000",
+             "-map","0:v:0","-map","1:a:0","-vf",
+             f"scale={size[0]}:{size[1]}:flags=neighbor,setsar=1,format=yuv420p",
+             "-t",str(seconds),"-c:v","libx264","-preset",preset,"-crf","16",
+             "-threads","2","-c:a","aac","-ar","48000","-ac","2",tmp])
+        tmp.replace(clip); clips.append(clip)
+        timeline.append({"id":"source_card","start":cursor,"end":cursor+seconds,
+                         "audio_seconds":0,"motion":"still"})
         cursor+=seconds
     listing=folder/"concat.txt"
     listing.write_text("\n".join("file '"+p.name+"'" for p in clips),encoding="utf-8")
