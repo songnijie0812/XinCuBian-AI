@@ -7,7 +7,7 @@ import unicodedata
 from pathlib import Path
 from uuid import uuid4
 
-GOAL = "為在臺灣生活的越南籍新住民，自主發掘生活資訊主題，優先選擇有具體官方原文支持的公共服務與日常問題，規劃30秒中越雙語情境短劇，交付人工審核。"
+GOAL = "為在臺灣生活的越南籍新住民，自主發掘生活資訊主題，優先選擇有具體官方原文支持的公共服務與日常問題，規劃45至60秒中越雙語情境短劇，依內容複雜度調整，交付人工審核。"
 ACTIONS = {
     "select_topic": "自行選擇或更換題目；value 為具體主題與地區。",
     "search": "搜尋并擷取官方證據；value 為聚焦的查詢詞。",
