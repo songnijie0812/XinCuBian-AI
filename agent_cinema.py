@@ -53,7 +53,7 @@ def motion_filter(motion, frames, size, fps):
     return (f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={fps},setsar=1")
 
 
-def caption_overlay(scene, output, demo, size):
+def caption_overlay(scene, output, demo, size, *, draft=False):
     """Render fixed transparent captions; background camera moves underneath."""
     from PIL import Image, ImageDraw, ImageFont
     from media_engine import font_path, vietnamese_font_path
@@ -84,11 +84,11 @@ def caption_overlay(scene, output, demo, size):
     for n,(line,font) in enumerate(lines):
         d.text((360,top+14+n*43),line,font=font,anchor="mt",fill="white")
     d.rectangle((0,0,720,44),fill=(15,21,21,220))
-    d.text((360,22),("虛構測試｜" if demo else "人工確認稿｜")+"AI 生成畫面與語音",font=small,fill="white",anchor="mm")
+    d.text((360,22),("待審草稿・勿發布｜" if draft else "虛構測試｜" if demo else "人工確認稿｜")+"AI 生成畫面與語音",font=small,fill="white",anchor="mm")
     frame.resize(size,Image.Resampling.LANCZOS).save(output)
 
 
-def compose(folder, plan, demo, mode="快速", *, source_card=None):
+def compose(folder, plan, demo, mode="快速", *, source_card=None, draft=False):
     from PIL import Image,ImageOps
     from media_engine import normalize_audio, run
     size,fps,preset={"快速":((480,854),15,"ultrafast"),"標準":((720,1280),24,"veryfast"),"高畫質":((1080,1920),24,"fast")}[mode]
@@ -111,7 +111,7 @@ def compose(folder, plan, demo, mode="快速", *, source_card=None):
         still=folder/f"camera_{n:02}.png"; overlay=folder/f"overlay_{n:02}.png"
         with Image.open(folder/f"scene_{n:02}.png") as im:
             ImageOps.fit(im.convert("RGB"),(size[0]*2,size[1]*2),Image.Resampling.LANCZOS).save(still)
-        caption_overlay(s,overlay,demo,size)
+        caption_overlay(s,overlay,demo,size,draft=draft)
         clip=folder/f"clip_{n:02}.mp4"; tmp=clip.with_suffix(".tmp.mp4")
         vf="[0:v]"+motion_filter(s.get("motion","still"),frames,size,fps)+"[camera];[camera][1:v]overlay=0:0:repeatlast=1,format=yuv420p[out]"
         run(["-i",still,"-i",overlay,"-i",folder/f"voice_{n:02}_normalized.wav",
