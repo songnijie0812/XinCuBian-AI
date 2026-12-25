@@ -1,0 +1,119 @@
+"""Offline regression tests; no keys or network."""
+import json
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+from agent_core import Agent, Planner, ResponseBudget, save_run, recent_topics
+from agent_cli import DemoPlanner, DemoSkills
+from agent_tools import ExistingSkills
+
+
+class Decisions:
+    def __init__(self, actions):
+        self.actions = iter(actions)
+
+    def decide(self, state, history, goal):
+        a, v = next(self.actions)
+        return {"action": a, "value": v}
+
+
+class FakeSkills:
+    def __init__(self, ok=False, no_source=False):
+        self.ok, self.no_source = ok, no_source
+        self.drafts, self.screens = 0, 0
+
+    def search(self, topic, query):
+        return ([], []) if self.no_source else ([{"url":"fixture"}],[{"text":"fixture"}])
+
+    def draft(self, *args):
+        self.drafts += 1
+        return "fictional fixture"
+
+    def screen(self, *args):
+        self.screens += 1
+        return {"validation_errors":[] if self.ok else ["missing evidence"]}, self.ok
+
+
+BASE_ACTIONS = [("select_topic","fixture A"),("search","query A"),("draft","draft A"),("screen","")]
+
+
+class Tests(unittest.TestCase):
+    def test_success_only_waits_for_human(self):
+        s = Agent(Decisions(BASE_ACTIONS), FakeSkills(ok=True)).run()
+        self.assertEqual(s.status, "awaiting_human_review")
+        with tempfile.TemporaryDirectory() as tmp:
+            f=save_run(s,tmp)
+            data=json.loads(f.read_text())
+            self.assertFalse(data["human_approved"])
+            self.assertFalse(data["published"])
+            self.assertEqual(recent_topics(tmp), ["fixture A"])
+
+    def test_no_evidence_blocks_draft(self):
+        skills=FakeSkills(no_source=True)
+        s=Agent(Decisions(BASE_ACTIONS[:3]+[("defer","insufficient")]), skills).run()
+        self.assertEqual(s.status,"deferred")
+        self.assertEqual(skills.drafts,0)
+
+    def test_replan_and_no_fake_pass(self):
+        skills=DemoSkills()
+        s=Agent(DemoPlanner(),skills,max_steps=8).run()
+        self.assertEqual(s.topic,"模擬主題 B")
+        self.assertEqual(skills.screens,2)
+        self.assertEqual(s.status,"step_limit")
+
+    def test_research_invalidates_old_draft(self):
+        skills=FakeSkills()
+        commands=BASE_ACTIONS[:3]+[("search","query B"),("screen",""),("defer","stop")]
+        s=Agent(Decisions(commands),skills).run()
+        self.assertEqual(skills.screens,0)
+        self.assertEqual(s.draft,"")
+
+    def test_rejected_unavailable_action(self):
+        s=Agent(Decisions([("publish","anything"),("defer","stop")]), FakeSkills()).run()
+        self.assertEqual(s.events[0]["action"],"rejected")
+        self.assertEqual(s.status,"deferred")
+
+    def test_budget(self):
+        calls=[]
+        client=SimpleNamespace(responses=SimpleNamespace(create=lambda **kw:calls.append(kw)))
+        budget=ResponseBudget(client,1)
+        budget.responses.create(model="mock")
+        with self.assertRaises(RuntimeError):
+            budget.responses.create(model="mock")
+        self.assertEqual(len(calls),1)
+        self.assertEqual(budget.used,1)
+
+    def test_planner_json_contract(self):
+        captured=[]
+        def create(**kwargs):
+            captured.append(json.loads(kwargs["input"]))
+            return SimpleNamespace(output_text='{"action":"defer","value":"fixture","purpose":"test"}')
+        client=SimpleNamespace(responses=SimpleNamespace(create=create))
+        s=Agent(Planner(client,"mock","fixture soul"), FakeSkills()).run()
+        self.assertEqual(s.status,"deferred")
+        self.assertNotIn("screen",captured[0]["available"])
+
+    def test_real_gate_rejects_unknown_evidence_alias(self):
+        source={"url":"https://fixture.gov.tw/test"}
+        evidence=[{"url":source["url"],"text":"synthetic fixture text "*20}]
+        payload={"complete":True,"conflict":False,"claims":[{"claim":"fixture","scope":"fixture","location":"scene 1","status":"supported","evidence_ids":["E999"]}],
+                 "reviews":{key:{"status":"pass","notes":"fixture"} for key in ("language","risk","creative")}}
+        client=SimpleNamespace(responses=SimpleNamespace(create=lambda **kw:SimpleNamespace(output_text=json.dumps(payload))))
+        report,ok=ExistingSkills(client,"mock",None,"fixture").screen("fixture",[source],evidence)
+        self.assertFalse(ok)
+        self.assertTrue(any("證據 ID" in e for e in report["validation_errors"]))
+
+    def test_real_gate_positive_id_still_requires_human(self):
+        source={"url":"https://fixture.gov.tw/test"}
+        evidence=[{"url":source["url"],"text":"synthetic fixture text "*20}]
+        payload={"complete":True,"conflict":False,"claims":[{"claim":"fixture","scope":"fixture","location":"scene 1","status":"supported","evidence_ids":["E001"]}],
+                 "reviews":{key:{"status":"pass","notes":"fixture"} for key in ("language","risk","creative")}}
+        client=SimpleNamespace(responses=SimpleNamespace(create=lambda **kw:SimpleNamespace(output_text=json.dumps(payload))))
+        report,ok=ExistingSkills(client,"mock",None,"fixture").screen("fixture",[source],evidence)
+        self.assertTrue(ok)
+        self.assertTrue(report["review_warnings"])
+
+
+if __name__ == "__main__":
+    unittest.main()
