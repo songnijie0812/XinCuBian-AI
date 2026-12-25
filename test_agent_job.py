@@ -96,6 +96,37 @@ class JobTests(unittest.TestCase):
                     advance(base,job["job_id"],None,None,confirmed=True,live=True,approval=blocked.stem,facts=True,language=True,risk=True,on_event=lambda _:None)
                 render.assert_not_called()
 
+    def test_human_revision_retains_job_and_invalidates_old_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp);job=new_job(base,"fixture")
+            path=fake_run(base)
+            old,_=fake_prepare(base,path.stem)
+            job.update(stage="awaiting_review",run_id=path.stem,run_sha256=file_digest(path),package_id=old.stem)
+            write_json(base/"data"/"agent_jobs"/(job["job_id"]+".json"),job)
+            def revised(base,client,registry,rid,**kw):
+                import json
+                package=json.loads(old.read_text())
+                package["content"]["human_revision"]={"note":kw["review_note"],"previous_package_id":old.stem}
+                package["sha256"]=digest(package["content"])
+                dest=old.with_name(package["sha256"]+".json")
+                write_json(dest,package)
+                return dest,2
+            with patch("agent_job.run_live") as run,patch("agent_job.prepare_live",side_effect=revised) as prep,patch("agent_job.render_reviewed") as render:
+                result=advance(base,job["job_id"],None,None,confirmed=True,live=True,review_note="核對時間欄位",on_event=lambda _:None)
+                self.assertEqual(result["stage"],"awaiting_review")
+                self.assertNotEqual(result["package_id"],old.stem)
+                self.assertEqual(result["human_rejections"][0]["package_id"],old.stem)
+                self.assertEqual(prep.call_args.kwargs["review_note"],"核對時間欄位")
+                self.assertTrue(old.exists())
+                run.assert_not_called()
+                render.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    advance(base,job["job_id"],None,None,confirmed=True,live=True,approval=old.stem,facts=True,language=True,risk=True,on_event=lambda _:None)
+                render.assert_not_called()
+            from agent_dashboard_actions import render_reviewed
+            with self.assertRaises(PermissionError):
+                render_reviewed(base,None,None,old.stem,operator=True,confirmed=True,facts_confirmed=True,language_confirmed=True,risk_confirmed=True,offline=True)
+
     def test_repair_budget_persists_and_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp);job=new_job(base,"fixture")
