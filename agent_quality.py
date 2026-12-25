@@ -20,7 +20,7 @@ def inspect_plan(plan,timeline=None, *, target_seconds=30, source_card_seconds=0
         warn("scene_repetition","部分畫面描述完全重複")
     for s in scenes:
         if len(s["dialogue"].split())>22:
-            warn("dialogue_too_long",f"第{s['id']}幕對白較長，可能影響30秒節奏")
+            warn("dialogue_too_long",f"第{s['id']}幕對白較長，可能影響分鏡節奏")
     result={"plan_scene_count":len(scenes),"warnings":warnings,"human_review_required":True,
             "scope":"機械式節奏、鏡頭與長度檢查；不證明內容正確、好看或語言自然"}
     if timeline is not None:
