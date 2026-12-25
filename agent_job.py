@@ -81,7 +81,7 @@ def job_lock(base,job_id):
 
 def advance(base,job_id,client,registry,*,confirmed=False,live=False,offline=False,
             approval=None,facts=False,language=False,risk=False,limit=18,media_limit=13,review_note=None,draft=False,
-            model="gpt-4.1-mini",mode="快速",brand_folder=DEFAULT_DIR,on_event=print):
+            model="gpt-4.1-mini",mode="高畫質",brand_folder=DEFAULT_DIR,on_event=print):
     """Run only missing stages; final storyboard must be reviewed before rendering."""
     if confirmed is not True or (live is True)==(offline is True):
         raise PermissionError("須明確選擇本次正式操作或離線重編碼")
@@ -235,7 +235,7 @@ def main():
         command.add_argument("--draft",action="store_true",help="自主製作本機待審影片，不代表人工核准")
         command.add_argument("--max-calls",type=int,default=18,choices=range(1,19))
         command.add_argument("--max-media-calls",type=int,default=13,choices=range(1,14))
-        command.add_argument("--mode",choices=["快速","標準","高畫質"],default="快速")
+        command.add_argument("--mode",choices=["快速","標準","高畫質"],default="高畫質")
     status=sub.add_parser("status");status.add_argument("job_id")
     args=p.parse_args()
     try:
