@@ -8,7 +8,7 @@ from agent_core import Agent, Planner, ResponseBudget, GOAL, recent_topics, save
 from agent_brand import approved_reference, approve_voices, DEFAULT_DIR
 from agent_policy import brand_prompt,load_policy
 from agent_production import prepare,render,validate_run,validate_package,write_json
-from agent_reflection import lessons_prompt
+from agent_reflection import lessons_prompt, collect_draft_lessons
 from agent_skill_manifest import load_skill_context
 from agent_dashboard_data import get_package,get_run,get_week_plan,local_file,read_object
 
@@ -59,6 +59,7 @@ def run_live(base,client,registry,*,operator=False,confirmed=False,limit=18,mode
     limit=bounded(limit,18)
     base=Path(base)
     with exclusive_operation(base):
+        collect_draft_lessons(base)
         soul=(base/"soul.md").read_text(encoding="utf-8")+"\n"+brand_prompt()+load_skill_context()+lessons_prompt(base/"data"/"agent_reflections")
         budget=ResponseBudget(client,limit)
         folder=base/"data"/"agent_runs"
