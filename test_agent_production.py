@@ -113,6 +113,36 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(old["status"],"blocked")
             validate_package(result,result["sha256"])
 
+    def test_human_feedback_requires_new_review_and_is_not_evidence(self):
+        from types import SimpleNamespace
+        from agent_core import ResponseBudget
+        blocked=fixture(with_card=True)
+        old=blocked["content"]
+        draft="original fixture draft"
+        run={**old,"run_id":"a"*12,"topic":"fixture","draft":draft,
+             "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
+        old.update(status="awaiting_human_review",screen_passed=True,run_id=run["run_id"],original_draft=draft)
+        blocked["sha256"]=digest(old)
+        calls=[]
+        def create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text=json.dumps(old["plan"],ensure_ascii=False))
+        budget=ResponseBudget(SimpleNamespace(responses=SimpleNamespace(create=create)),2)
+        review=fixture()["content"]["report"]
+        with patch("agent_production.approved_reference",return_value=(old["brand"],b"")),patch("video_gate.diagnose_sources",return_value=(run["sources"],[])),patch("video_gate.screen_script",return_value=(review,True)) as screen:
+            result=prepare(budget,"mock","fixture soul",run,None,previous=blocked,review_note="核對報到與掛號欄位")
+            self.assertIn("official_evidence",calls[0]["input"])
+            self.assertIn("original fixture draft",calls[0]["input"])
+            self.assertEqual(result["content"]["status"],"awaiting_human_review")
+            self.assertNotEqual(result["sha256"],blocked["sha256"])
+            self.assertEqual(screen.call_args.args[3],run["sources"])
+            self.assertEqual(screen.call_args.kwargs["evidence"],run["evidence"])
+            self.assertEqual(old["status"],"awaiting_human_review")
+            self.assertIn("核對報到與掛號欄位",calls[0]["input"])
+            self.assertEqual(result["content"]["human_revision"]["previous_package_id"],blocked["sha256"])
+            self.assertEqual(result["content"]["evidence"],run["evidence"])
+            validate_package(result,result["sha256"])
+
     def test_initial_format_retry_rescreens_once(self):
         from types import SimpleNamespace
         from agent_core import ResponseBudget
