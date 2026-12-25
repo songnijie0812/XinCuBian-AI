@@ -68,16 +68,64 @@ def remember(folder, *, memory=DEFAULT_MEMORY, feedback=None, confirmed=False):
     return record
 
 
+def remember_draft(folder, *, memory=DEFAULT_MEMORY):
+    """Only technical quality signals from a local unapproved draft."""
+    folder, memory = Path(folder), Path(memory)
+    marker = _read(folder / "draft.json")
+    receipt = _read(folder / "render_receipt.json")
+    fingerprint = receipt.get("storyboard_sha256", "")
+    if (not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+        or folder.name != fingerprint
+        or (folder / "approval.json").exists()
+        or marker.get("sha256") != fingerprint or marker.get("human_confirmed") is not False
+        or receipt.get("status") != "draft_video_ready" or receipt.get("human_confirmed") is not False
+        or receipt.get("video") != "video.mp4"
+        or receipt.get("sha256") != _sha(folder / "video.mp4")
+        or receipt.get("quality_sha256") != _sha(folder / "quality_report.json")):
+        raise ValueError("待審草稿品質紀錄不符")
+    quality = _codes(_read(folder / "quality_report.json").get("codes"))
+    root = memory / "drafts"
+    root.mkdir(parents=True, exist_ok=True)
+    record = {"storyboard_sha256":fingerprint, "video_sha256":receipt["sha256"],
+              "automatic":quality, "human":[], "human_confirmed":False, "kind":"draft_quality"}
+    temp = root / (uuid4().hex + ".tmp")
+    temp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(root / (fingerprint + ".json"))
+    return record
+
+
+def collect_draft_lessons(base):
+    """Recover earlier completed drafts, without API calls or changing approval state."""
+    base = Path(base)
+    root = base / "outputs" / "agent_drafts"
+    for folder in sorted(root.glob("*"), key=lambda p: p.name)[-30:]:
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        try:
+            remember_draft(folder, memory=base / "data" / "agent_reflections")
+        except (ValueError, TypeError, OSError, AttributeError, KeyError):
+            continue
+
+
 def lessons_prompt(memory=DEFAULT_MEMORY):
     counts = Counter()
-    for path in sorted(Path(memory).glob("*.json")):
+    collected = {}
+    root = Path(memory)
+    for path in sorted(root.glob("*.json")) + sorted((root / "drafts").glob("*.json")):
         try:
             row = _read(path)
             if path.stem != row.get("storyboard_sha256"):
                 continue
-            counts.update(set(_codes(row.get("automatic", []))) | set(_codes(row.get("human", []))))
+            codes = set(_codes(row.get("automatic", [])))
+            if path.parent == root:
+                codes.update(_codes(row.get("human", [])))
+            elif row.get("kind") != "draft_quality" or row.get("human_confirmed") is not False:
+                continue
+            collected.setdefault(path.stem, set()).update(codes)
         except (ValueError, TypeError, OSError, AttributeError):
             continue
+    for codes in collected.values():
+        counts.update(codes)
     ranked = sorted(counts, key=lambda c: (-counts[c], c))[:5]
     if not ranked:
         return ""
