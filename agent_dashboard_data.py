@@ -20,7 +20,7 @@ TZ = ZoneInfo("Asia/Taipei")
 STATUS = {
     "awaiting_human_review":"待人工審核", "blocked":"初篩未通過",
     "deferred":"等待人工協助", "step_limit":"已達步數上限", "error":"執行中止",
-    "awaiting_final_video_review":"待人工看片", "running":"執行中",
+    "awaiting_final_video_review":"待人工看片", "draft_video_ready":"待審草稿", "running":"執行中",
 }
 
 
@@ -106,7 +106,21 @@ def inventory(base):
             except (OSError,ValueError,TypeError):
                 # Missing receipts include in-progress or interrupted encodes, not completed work.
                 outputs.append({"id":folder.name,"package_id":None,"seconds":None,"status":"incomplete","created_at":""})
-    return {"runs":runs,"packages":packages,"outputs":outputs,"errors":errors}
+    drafts=[]
+    root=base/"outputs"/"agent_drafts"
+    if any(p.is_symlink() for p in (root,*root.parents)):
+        errors.append("草稿目錄是符號連結，已略過")
+    elif root.is_dir():
+        folders=[p for p in root.iterdir() if HEX64.fullmatch(p.name) and p.is_dir() and not p.is_symlink()]
+        for folder in sorted(folders,key=lambda p:p.stat().st_mtime,reverse=True)[:MAX_RECORDS]:
+            try:
+                receipt=read_object(local_file(folder,"render_receipt.json"))
+                if receipt.get("storyboard_sha256")!=folder.name or receipt.get("status")!="draft_video_ready" or receipt.get("human_confirmed") is not False:
+                    raise ValueError("草稿紀錄不符")
+                drafts.append({"id":folder.name,"seconds":receipt.get("seconds")})
+            except (OSError,ValueError,TypeError):
+                continue
+    return {"runs":runs,"packages":packages,"outputs":outputs,"drafts":drafts,"errors":errors}
 
 
 def get_run(base, run_id):
@@ -151,6 +165,30 @@ def inspect_output(base, folder_id):
             raise ValueError("片尾來源素材已修改")
     return {"folder":folder,"receipt":receipt,"package":package,"video":video,
             "quality":read_object(quality_path)}
+
+
+def inspect_draft(base, package_id):
+    """Read-only preview, with a separate integrity and approval state from formal output."""
+    if not HEX64.fullmatch(package_id):
+        raise ValueError("草稿識別無效")
+    folder=Path(base)/"outputs"/"agent_drafts"/package_id
+    package=get_package(base,package_id)
+    validate_package(package,package_id)
+    receipt=read_object(local_file(folder,"render_receipt.json"))
+    marker=read_object(local_file(folder,"draft.json"))
+    if (receipt.get("storyboard_sha256")!=package_id or receipt.get("status")!="draft_video_ready"
+        or receipt.get("human_confirmed") is not False or receipt.get("ready_for_upload") is not False
+        or receipt.get("video")!="video.mp4" or marker.get("sha256")!=package_id
+        or marker.get("human_confirmed") is not False or (folder/"approval.json").exists()):
+        raise ValueError("草稿狀態或製作紀錄不符")
+    video=local_file(folder,"video.mp4")
+    quality_path=local_file(folder,"quality_report.json")
+    if file_digest(video)!=receipt.get("sha256") or file_digest(quality_path)!=receipt.get("quality_sha256"):
+        raise ValueError("草稿影音或品質紀錄已修改")
+    if receipt.get("source_card_sha256"):
+        if file_digest(local_file(folder,"source_card.png"))!=receipt["source_card_sha256"] or file_digest(local_file(folder,"source_card.json"))!=receipt.get("source_manifest_sha256"):
+            raise ValueError("草稿片尾來源素材已修改")
+    return {"folder":folder,"receipt":receipt,"package":package,"video":video,"quality":read_object(quality_path)}
 
 
 def save_feedback(base,folder_id,codes,*,confirmed=False):
