@@ -26,6 +26,17 @@ class Fake:
         return SimpleNamespace(list=lambda **kw:Request({"items":[{"snippet":{"topLevelComment":{"id":"comment","snippet":{"videoId":"video","textDisplay":"Thanks","authorDisplayName":"fixture"}}}}]}))
 
 class Tests(unittest.TestCase):
+    def test_configured_channel_check(self):
+        from agent_policy import load_policy
+        api=Fake()
+        with self.assertRaises(PermissionError):
+            YouTubeSkills.for_configured_channel(api)
+        api.channel=load_policy()["youtube_channel_id"]
+        skill=YouTubeSkills.for_configured_channel(api)
+        self.assertEqual(skill.channel_id,"UCzX0Q1PM2p71x6fV1TnJJNw")
+        self.assertEqual(api.uploads,[])
+        self.assertEqual(api.replies,[])
+
     def test_upload_private_only_once(self):
         api=Fake(); skill=YouTubeSkills(api,"channel",lambda path:"mock")
         with tempfile.TemporaryDirectory() as t:
