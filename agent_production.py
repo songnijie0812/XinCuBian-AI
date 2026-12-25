@@ -19,7 +19,9 @@ from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
 from agent_sources_card import select_source, make_card
 
 BASE = Path(__file__).resolve().parent
-DURATION = 30
+DURATION = 30  # legacy packages
+CURRENT_DURATIONS = (45, 60)
+ALLOWED_NARRATIVE_SECONDS = {d-offset for d in (DURATION, *CURRENT_DURATIONS) for offset in (0, SOURCE_CARD_SECONDS)}
 VOICES = {"coral", "onyx", "sage", "alloy"}
 
 
@@ -66,7 +68,7 @@ def safe_plan(plan, narrative_seconds=DURATION):
     from visual_studio import normalize
     if not isinstance(plan, dict):
         raise ValueError("分鏡格式不正確")
-    if narrative_seconds not in (DURATION, DURATION-SOURCE_CARD_SECONDS):
+    if type(narrative_seconds) is not int or narrative_seconds not in ALLOWED_NARRATIVE_SECONDS:
         raise ValueError("分鏡時間設定不合法")
     clean = {"characters":plan.get("characters"), "scenes":[]}
     raw_scenes=plan.get("scenes", [])
@@ -91,6 +93,12 @@ def safe_plan(plan, narrative_seconds=DURATION):
     return clean
 
 
+def target_duration(report):
+    """Bounded automatic length choice based on the number of screened claims."""
+    claims = report.get("claims", [])
+    return 60 if len(claims) >= 4 else 45
+
+
 def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, memory=DEFAULT_MEMORY, previous=None, review_note=None):
     from visual_studio import create_plan
     from video_gate import diagnose_sources, screen_script
@@ -101,7 +109,10 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
     eligible, _ = diagnose_sources({"success":True,"sources":run["sources"]}, registry)
     if {s["url"] for s in eligible}!={s["url"] for s in run["sources"]}:
         raise ValueError("來源資格已變更，請重新查證。")
-    narrative_seconds = DURATION-SOURCE_CARD_SECONDS if select_source(run["report"],run["sources"],run["evidence"]) else DURATION
+    planned_total = target_duration(run["report"])
+    narrative_seconds = planned_total-SOURCE_CARD_SECONDS if select_source(run["report"],run["sources"],run["evidence"]) else planned_total
+    if previous is not None:
+        narrative_seconds = previous["content"].get("narrative_seconds", DURATION)
     def finalize_plan(raw_plan):
         plan = safe_plan(raw_plan, narrative_seconds)
         for name, voice_id in binding["voices"].items():
@@ -310,11 +321,13 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     # Old approvals did not include the new embedded end card. Keep their video unchanged.
     embed_card=bool(card and data.get("format")==2)
     output, seconds=compose(folder,plan,False,mode,source_card=folder/"source_card.png" if embed_card else None,draft=draft)
-    quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"),target_seconds=DURATION,
+    quality=inspect_plan(plan,load_json(folder/"actual_timeline.json"),target_seconds=narrative_seconds+(SOURCE_CARD_SECONDS if embed_card else 0),
                          source_card_seconds=SOURCE_CARD_SECONDS if embed_card else 0)
+    if seconds > 180:
+        raise ValueError("影片超過180秒上限，須縮短分鏡後再製作")
     write_json(folder/"quality_report.json",quality)
     receipt={"video":output.name,"sha256":file_digest(output),"storyboard_sha256":approval,
-             "seconds":seconds,"quality_sha256":file_digest(folder/"quality_report.json"),
+             "seconds":seconds,"encoding_mode":mode,"quality_sha256":file_digest(folder/"quality_report.json"),
              "source_card": "source_card.png" if card else None,
              "source_card_seconds":SOURCE_CARD_SECONDS if embed_card else 0,
              "source_card_sha256":file_digest(folder/"source_card.png") if card else None,
