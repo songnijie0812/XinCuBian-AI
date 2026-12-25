@@ -10,8 +10,8 @@ import wave
 
 from agent_production import digest, render, safe_plan, validate_package, validate_run
 from evidence_engine import build_index
-from agent_brand import register_reference, profile_sha, sha
-from agent_policy import load_policy
+from agent_brand import register_reference, approve_voices, profile_sha, sha
+from agent_policy import BASE, load_policy
 from io import BytesIO
 
 
@@ -20,6 +20,10 @@ def synthetic_reference():
     out=BytesIO()
     Image.new("RGB",(300,450),(125,180,160)).save(out,format="PNG")
     return out.getvalue()
+
+def approved_art():
+    return (BASE/load_policy()["brand"]["reference_path"]).read_bytes()
+
 
 def fixture():
     # Synthetic fixture never to be used in a public informational video.
@@ -30,9 +34,9 @@ def fixture():
             "claims":[{"claim":"synthetic fixture","scope":"fixture","location":"scene 1","status":"supported","evidence_ids":[eid]}],
             "reviews":{k:{"status":"pass","notes":"fixture"} for k in ("language","risk","creative")}}
     brand=load_policy()["brand"]
-    binding={"profile":brand,"profile_sha256":profile_sha(brand),"image_sha256":sha(synthetic_reference())}
-    plan=safe_plan({"characters":brand["description"],"scenes":[{"visual":"測試畫面","speaker":brand["name_zh"],"dialogue":"Xin chào!","zh":"你好！"} for _ in range(4)]})
-    plan["voice_choices"]={brand["name_zh"]:brand["voice"]}
+    binding={"profile":brand,"profile_sha256":profile_sha(brand),"image_sha256":sha(approved_art()),"voices":{"Mai":"coral","Minh":"onyx"}}
+    plan=safe_plan({"characters":brand["description"],"scenes":[{"visual":"測試畫面","speaker":("Mai" if i%2==0 else "Minh"),"dialogue":"Xin chào!","zh":"你好！"} for i in range(4)]})
+    plan["voice_choices"]={"Mai":"coral","Minh":"onyx"}
     content={"brand":binding,"plan":plan,"sources":sources,"evidence":evidence,"report":report,
              "status":"awaiting_human_review","screen_passed":True,"demo":False}
     return {"content":content,"sha256":digest(content)}
@@ -71,9 +75,8 @@ class ProductionTests(unittest.TestCase):
 
     def test_voice_choices(self):
         plan=fixture()["content"]["plan"]
-        name=load_policy()["brand"]["name_zh"]
-        plan["voice_choices"]={name:"unknown"}
-        self.assertEqual(safe_plan(plan)["voice_choices"],{name:"coral"})
+        plan["voice_choices"]={"Mai":"unknown"}
+        self.assertEqual(safe_plan(plan)["voice_choices"],{"Mai":"coral","Minh":"onyx"})
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "system ffmpeg required for offline encoding")
     def test_real_encoder_mock_assets(self):
@@ -96,8 +99,9 @@ class ProductionTests(unittest.TestCase):
                 f.writeframes(b"\x00\x00"*24000)
         with tempfile.TemporaryDirectory() as tmp, patch("visual_studio.make_image",image), patch("media_engine.voice",voice), patch("media_engine.ffmpeg",lambda:shutil.which("ffmpeg")):
             base=Path(tmp)
-            source=base/"candidate.png"; source.write_bytes(synthetic_reference())
+            source=base/"candidate.png"; source.write_bytes(approved_art())
             brand_folder=base/"brand"; register_reference(source,brand_folder,confirmed=True)
+            approve_voices({"Mai":"coral","Minh":"onyx"},brand_folder,listened=True)
             output_folder=base/"output"
             with self.assertRaises(ValueError):
                 render(None,package,"wrong",output_folder,log=lambda _:None,brand_folder=brand_folder)
@@ -112,7 +116,7 @@ class ProductionTests(unittest.TestCase):
             # Restart with same approval: reuse assets without new paid calls.
             _,again=render(None,package,package["sha256"],output_folder,max_calls=0,log=lambda _:None,brand_folder=brand_folder)
             self.assertEqual(again["api_calls_this_run"],0)
-            self.assertEqual((output_folder/"characters.png").read_bytes(),synthetic_reference())
+            self.assertEqual((output_folder/"characters.png").read_bytes(),approved_art())
             (brand_folder/"reference.png").write_bytes(b"modified")
             with self.assertRaises(ValueError):
                 render(None,package,package["sha256"],output_folder,log=lambda _:None,brand_folder=brand_folder)

@@ -22,10 +22,16 @@ def load_policy():
         raise ValueError("YouTube 頻道 ID 設定無效")
     brand = policy.get("brand", {})
     if any(not isinstance(brand.get(k), str) or not brand[k].strip()
-           for k in ("id", "name_zh", "name_vi", "description", "voice")):
+           for k in ("id", "description", "reference_path", "reference_sha256")):
         raise ValueError("品牌設定不完整")
-    if brand["voice"] not in {"coral", "onyx", "sage", "alloy"}:
-        raise ValueError("品牌聲線設定無效")
+    roles = brand.get("roles", [])
+    if not isinstance(roles, list) or len(roles) != 2 or not all(isinstance(r, dict) for r in roles):
+        raise ValueError("必須設定兩位成人固定主角")
+    if {r.get("id") for r in roles} != {"mai", "minh"} or {r.get("name") for r in roles} != {"Mai", "Minh"}:
+        raise ValueError("角色識別碼不正確")
+    for role in roles:
+        if type(role.get("age")) is not int or role["age"] < 18 or role.get("voice_candidate") not in {"coral", "onyx", "sage", "alloy"}:
+            raise ValueError("成人角色或候選聲線設定無效")
     return policy
 
 
@@ -48,9 +54,10 @@ def weekly_due(last_success_at, now=None):
 def brand_prompt():
     b = load_policy()["brand"]
     return ("本系列使用固定品牌角色：" + b["description"] +
-            "。正式草稿至少安排一幕由「" + b["name_zh"] +
-            "」說話，固定使用這個說話者名稱；其他配角隨故事調整。"
-            "品牌角色不代表任何政府或真實人士，勿使用族群刻板印象。")
+            "。至少安排一幕由 Mai 或 Minh 說話，speaker 必須使用英文角色名 Mai 或 Minh；"
+            "其他配角隨情境調整。不要以性別或國籍推測聲線或性格。"
+            "兩位主角均為虛構成年人，勿使用族群刻板印象。")
+
 
 
 if __name__ == "__main__":

@@ -4,11 +4,32 @@
   "timezone": "Asia/Taipei",
   "scheduler_enabled": false,
   "brand": {
-    "id": "xincubian-fox-v1",
-    "name_zh": "小厝",
-    "name_vi": "Cáo Nhỏ",
-    "description": "小厝（Cáo Nhỏ）是原創擬人化的橘色小狐狸，圓滾滾臉頰與身形、奶油白口鼻及尾尖、大眼睛、薄荷綠領巾。溫暖明亮的3D卡通風格，親切好奇、善於發現生活問題；比例、毛色、領巾及五官辨識特徵跨集固定。非真人、非既有動畫角色。",
-    "voice": "coral"
+    "id": "xincubian-human-cast-v1",
+    "description": "原創越南籍成年角色 Mai 與 Minh；自然半寫實電影風格。Mai：29歲，低馬尾黑髮、苔綠輕外套、米白襯衫、焦糖長褲及棕色肩包。Minh：30歲，短微捲黑髮、深藍短袖外搭、米色上衣、卡其長褲及帆布背包。保留人物臉孔、髮型與性格辨識特徵，情境服裝可調整。兩人互相協助，非真人、不代表特定族群的典型外觀。",
+    "roles": [
+      {
+        "id": "mai",
+        "name": "Mai",
+        "name_zh": "小梅",
+        "age": 29,
+        "hometown": "胡志明市（虛構背景）",
+        "personality": "開朗、獨立、有行動力",
+        "voice_candidate": "coral",
+        "voice_direction": "自然、明亮女聲"
+      },
+      {
+        "id": "minh",
+        "name": "Minh",
+        "name_zh": "阿明",
+        "age": 30,
+        "hometown": "河內（虛構背景）",
+        "personality": "幽默、細心、善於解決問題",
+        "voice_candidate": "onyx",
+        "voice_direction": "自然、溫暖男聲"
+      }
+    ],
+    "reference_path": "brand_assets/mai_minh.png",
+    "reference_sha256": "3347ed98bb149988a7cc5332cbf364a8efc6b4c302de7e0b5b289a489d0ebdd1"
   },
   "publication": {
     "target_privacy": "private",

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from agent_core import ResponseBudget
-from agent_brand import DEFAULT_DIR, reference, check_brand_plan
+from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
 
 BASE = Path(__file__).resolve().parent
@@ -85,7 +85,7 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
     from visual_studio import create_plan
     from video_gate import diagnose_sources, screen_script
     validate_run(run)
-    binding, _ = reference(brand_folder)
+    binding, _ = approved_reference(brand_folder)
     brand = binding["profile"]
     # 保留原任務的核准來源，拒絕已停權/撤銷的來源。
     eligible, _ = diagnose_sources({"success":True,"sources":run["sources"]}, registry)
@@ -97,10 +97,11 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR):
         "額外輸出 voice_choices，將每個 speaker 對應 coral、onyx、sage、alloy 其中之一；"
         "依個性安排一致音色，供人工核對。保持原腳本所有對白及事實，勿改寫。",
         cast={"id": brand["id"], "description": brand["description"],
-              "voices": json.dumps({brand["name_zh"]: brand["voice"]})},
+              "voices": json.dumps(binding["voices"])},
     ))
-    if brand["name_zh"] in plan["voice_choices"]:
-        plan["voice_choices"][brand["name_zh"]] = brand["voice"]
+    for name, voice_id in binding["voices"].items():
+        if name in plan["voice_choices"]:
+            plan["voice_choices"][name] = voice_id
     check_brand_plan(plan, binding)
     # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
@@ -132,7 +133,7 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
     from media_engine import compose, duration, font_path, vietnamese_font_path, voice, ffmpeg
     data=validate_package(package, approval)
     plan=data["plan"]
-    binding, ref_bytes = reference(brand_folder)
+    binding, ref_bytes = approved_reference(brand_folder)
     if binding != data["brand"]:
         raise ValueError("本次角色參考圖與審核版本不同。")
     # 環境檢查在付費操作前；缺中文字型時不要浪費圖片與配音額度。

@@ -4,8 +4,8 @@ import tempfile
 import unittest
 
 from agent_policy import load_policy, weekly_due
-from agent_brand import register_reference, reference, check_brand_plan
-from test_agent_production import fixture, synthetic_reference
+from agent_brand import register_reference, reference, check_brand_plan, approve_voices, approved_reference
+from test_agent_production import fixture, approved_art
 
 
 class PolicyTests(unittest.TestCase):
@@ -27,29 +27,42 @@ class PolicyTests(unittest.TestCase):
 
     def test_reference_locked(self):
         with tempfile.TemporaryDirectory() as t:
-            base=Path(t); source=base/"test.png"; source.write_bytes(synthetic_reference())
+            base=Path(t); source=base/"test.png"; source.write_bytes(approved_art())
             folder=base/"brand"
             with self.assertRaises(ValueError):
                 reference(folder)
             with self.assertRaises(PermissionError):
                 register_reference(source,folder)
             binding=register_reference(source,folder,confirmed=True)
-            self.assertEqual(reference(folder),(binding,synthetic_reference()))
+            self.assertEqual(reference(folder),(binding,approved_art()))
             with self.assertRaises(FileExistsError):
                 register_reference(source,folder,confirmed=True)
             (folder/"reference.png").write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 reference(folder)
 
+    def test_voice_approval_is_separate(self):
+        with tempfile.TemporaryDirectory() as t:
+            folder=Path(t)/"brand"; source=Path(t)/"candidate.png"; source.write_bytes(approved_art())
+            register_reference(source,folder,confirmed=True)
+            with self.assertRaises(ValueError):
+                approved_reference(folder)
+            with self.assertRaises(PermissionError):
+                approve_voices({"Mai":"coral","Minh":"onyx"},folder)
+            with self.assertRaises(ValueError):
+                approve_voices({"Mai":"coral","Minh":"coral"},folder,listened=True)
+            approve_voices({"Mai":"coral","Minh":"onyx"},folder,listened=True)
+            self.assertEqual(approved_reference(folder)[0]["voices"],{"Mai":"coral","Minh":"onyx"})
+
     def test_brand_voice_and_role_required(self):
         content=fixture()["content"]
         plan=content["plan"]; binding=content["brand"]
         check_brand_plan(plan,binding)
-        name=binding["profile"]["name_zh"]
+        name="Mai"
         plan["voice_choices"][name]="onyx"
         with self.assertRaises(ValueError):
             check_brand_plan(plan,binding)
-        plan["voice_choices"][name]=binding["profile"]["voice"]
+        plan["voice_choices"][name]=binding["voices"][name]
         for scene in plan["scenes"]:
             scene["speaker"]="another character"
         with self.assertRaises(ValueError):
