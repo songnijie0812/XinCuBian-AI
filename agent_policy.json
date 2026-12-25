@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "episode_interval_days": 7,
+  "episode_interval_days": 1,
   "timezone": "Asia/Taipei",
   "scheduler_enabled": false,
   "brand": {
