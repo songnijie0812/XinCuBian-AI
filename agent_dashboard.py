@@ -3,7 +3,7 @@ from pathlib import Path
 import os
 import streamlit as st
 from agent_dashboard_data import (
-    inventory, get_run, get_package, inspect_output, save_feedback, demo_run,
+    inventory, get_run, get_package, inspect_output, inspect_draft, save_feedback, demo_run,
     evidence_rows, memory_summary, get_week_plan, save_week_plan, week_key, local_file,
     STATUS,
 )
@@ -134,6 +134,27 @@ def render_dashboard(*, embedded=False, existing_registry=None):
     def runs_view(data):
         st.subheader("Agent 任務")
         if operator:
+            from agent_job import new_job, advance
+            from agent_check import list_jobs
+            with st.form("autonomous_draft"):
+                st.caption("自動選題、查證、修正與生成待審 MP4；不代替人工核准。")
+                start_new=st.checkbox("建立新任務（不勾選則續接最近任務）")
+                allow=st.checkbox("確認本次製作可能產生 API 費用。")
+                if st.form_submit_button("一鍵製作待審影片",use_container_width=True):
+                    def execute_draft():
+                        if not allow:
+                            raise PermissionError()
+                        jobs=list_jobs(BASE)
+                        job=new_job(BASE) if start_new or not jobs else jobs[0]
+                        events=st.empty()
+                        result=advance(BASE,job["job_id"],client(),registry(),confirmed=True,live=True,draft=True,
+                                       on_event=events.text)
+                        if result["stage"]=="draft_ready":
+                            st.success("待審影片已完成，請至「待審影片」觀看。")
+                        else:
+                            st.warning("任務狀態："+result["stage"]+"；已保存進度。")
+                    perform(execute_draft)
+        if operator:
             with st.form("run_live"):
                 limit=st.slider("本次 GPT 呼叫上限",1,18,18)
                 consent=st.checkbox("同意本次自主選題、搜尋、腳本與查證，可能產生 API 費用。")
@@ -242,6 +263,30 @@ def render_dashboard(*, embedded=False, existing_registry=None):
                     perform(execute)
 
 
+    def draft_view(data):
+        st.subheader("待審影片")
+        drafts=data.get("drafts",[])
+        if not drafts:
+            st.info("尚無已完成的本機待審影片。")
+            return
+        options={p["id"]:p["id"][:12]+" · "+str(p.get("seconds",""))+" 秒" for p in drafts}
+        pid=st.selectbox("選擇待審影片",list(options),format_func=options.get)
+        try:
+            work=inspect_draft(BASE,pid)
+        except (OSError,ValueError,TypeError,KeyError):
+            st.warning("草稿完整性驗證失敗，暫不提供播放。")
+            return
+        st.warning("待審草稿：尚未人工確認事實、翻譯及影音品質")
+        st.text(str(work["package"]["content"].get("topic","")))
+        st.metric("影片時長","%.1f 秒"%float(work["receipt"]["seconds"]))
+        _,mid,_=st.columns([1,2,1])
+        with mid:
+            st.video(str(work["video"]))
+        for w in work["quality"].get("warnings",[]):
+            st.warning(str(w))
+        evidence_view(work["package"]["content"])
+
+
     def outputs_view(data):
         st.subheader("歷史作品")
         if not data["outputs"]:
@@ -327,7 +372,7 @@ def render_dashboard(*, embedded=False, existing_registry=None):
             st.info("尚無作品改善記憶。完成影片後可在「歷史作品」填寫回饋。")
 
 
-    page=st.radio("工作區",["營運總覽","Agent 任務","分鏡與查證","歷史作品","角色與記憶"],horizontal=True,key="agent_dashboard_page")
+    page=st.radio("工作區",["營運總覽","Agent 任務","分鏡與查證","待審影片","歷史作品","角色與記憶"],horizontal=True,key="agent_dashboard_page")
     try:
         data=inventory(BASE)
         if data["errors"]:
@@ -340,6 +385,8 @@ def render_dashboard(*, embedded=False, existing_registry=None):
             runs_view(data)
         elif page=="分鏡與查證":
             packages_view(data)
+        elif page=="待審影片":
+            draft_view(data)
         elif page=="歷史作品":
             outputs_view(data)
         else:
