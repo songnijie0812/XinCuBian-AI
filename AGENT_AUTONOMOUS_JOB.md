@@ -2,6 +2,14 @@
 
 `agent_job.py` 是不依賴網頁的任務入口。Soul、宣告式技能清單、LLM 決策、工具、記憶及原本的人工審核閘門均保留。不是每一個動作都由模型決定：宿主強制權限、額度、階段順序與停止條件。
 
+## 統一驗收入口（預設離線）
+```bash
+python agent_check.py
+python agent_check.py inspect <任務ID>
+```
+檢查本機依賴、金鑰是否已設定（不讀出金鑰到畫面）、FFmpeg、雙語字型、最近更新的任務、原始與最終主張及查證錯誤。預設不呼叫 API、不修改任務。多個任務並存時可指定 ID，修正額度耗盡時不自動開新任務。
+正式操作可用 `python agent_check.py start --live` 或 `python agent_check.py resume <任務ID> --live`；轉交原本 Agent CLI，並遵守原有權限與審核條件。
+
 ## 使用方式
 使用現有 Python 環境與既有安全 API 設定。先完成一次品牌角色聲線試聽確認（沿用既有功能）。
 
