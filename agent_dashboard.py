@@ -1,5 +1,6 @@
 """Standalone local dashboard. Start: streamlit run agent_dashboard.py."""
 from pathlib import Path
+import os
 import streamlit as st
 from agent_dashboard_data import (
     inventory, get_run, get_package, inspect_output, save_feedback, demo_run,
@@ -10,11 +11,57 @@ from agent_production import validate_package, validate_run, file_digest
 from agent_policy import BASE, load_policy
 from agent_reflection import LESSONS
 from agent_brand import DEFAULT_DIR, approved_reference
+from agent_dashboard_actions import (operator_allowed,run_live,audition,confirm_voices,prepare_live,render_reviewed)
 
 st.set_page_config(page_title="新厝邊 AI｜營運中心",page_icon="🏡",layout="wide")
 st.title("新厝邊 AI｜營運中心")
 st.caption("XinCuBian · Người hàng xóm mới")
-st.info("本機工作區｜不呼叫付費 API、不啟動排程、不執行外部發布。請勿部署成公開網站；使用者會看見此執行環境的本機紀錄。")
+st.info("私人工作區｜預設離線。付費操作需管理者解鎖及逐次確認；不啟動排程或外部發布。請勿部署成公開網站。")
+
+def configured(name):
+    value=os.environ.get(name,"")
+    if value:
+        return value
+    try:
+        return str(st.secrets.get(name,""))
+    except Exception:
+        return ""
+
+# Deliberately opt-in; never infer authorization merely because a key exists.
+from dotenv import load_dotenv
+load_dotenv(BASE/".env")
+live_enabled=configured("NEW_NEIGHBOR_ENABLE_LIVE_DASHBOARD")=="1"
+with st.sidebar:
+    st.header("管理者操作")
+    if live_enabled:
+        password=st.text_input("管理者密碼",type="password",key="operator_password")
+        operator=operator_allowed(True,configured("NEW_NEIGHBOR_ADMIN_PASSWORD"),password)
+        st.caption("已解鎖本次操作" if operator else "尚未解鎖")
+    else:
+        operator=False
+        st.caption("離線模式；正式操作未啟用")
+    st.caption("API 設定："+("已配置" if configured("OPENAI_API_KEY") else "未配置"))
+
+def client():
+    from openai import OpenAI
+    key=configured("OPENAI_API_KEY").strip()
+    if not key:
+        raise ValueError("尚未設定 API Key")
+    return OpenAI(api_key=key,timeout=120,max_retries=0)
+
+def registry():
+    from sqlite_source_registry import SQLiteSourceRegistry
+    return SQLiteSourceRegistry()
+
+def perform(action):
+    try:
+        with st.spinner("處理中，請等候完成…"):
+            action()
+    except (ValueError,PermissionError):
+        st.error("未符合前置條件或操作已停止；請核對設定、審核及素材。")
+    except Exception as exc:
+        st.error("操作已停止："+type(exc).__name__+"；已完成素材保留。")
+
 
 ACTION_LABELS={"select_topic":"選題","search":"搜尋與擷取","draft":"腳本規劃",
                "screen":"證據初篩","defer":"等待協助","stop":"停止","rejected":"拒絕操作"}
@@ -76,6 +123,22 @@ def overview(data):
 
 def runs_view(data):
     st.subheader("Agent 任務")
+    if operator:
+        with st.form("run_live"):
+            limit=st.slider("本次 GPT 呼叫上限",1,18,18)
+            consent=st.checkbox("同意本次自主選題、搜尋、腳本與查證，可能產生 API 費用。")
+            if st.form_submit_button("啟動正式 Agent",use_container_width=True):
+                def execute():
+                    if not consent:
+                        raise PermissionError()
+                    stage=st.empty()
+                    path=run_live(BASE,client(),registry(),operator=operator,confirmed=consent,limit=limit,
+                                  on_event=lambda e:stage.text(str(e["action"])+"："+str(e["outcome"])))
+                    st.session_state["live_notice"]=path.stem
+                    st.rerun()
+                perform(execute)
+    if st.session_state.get("live_notice"):
+        st.success("正式任務已結束："+st.session_state.pop("live_notice"))
     if st.button("執行離線流程測試（零 API）",use_container_width=True):
         path=demo_run(BASE)
         st.session_state["demo_notice"]=path.stem
@@ -109,6 +172,16 @@ def runs_view(data):
         st.text(str(run.get("draft","")))
     if not run.get("demo"):
         evidence_view(run)
+        if operator:
+            with st.form("prepare_"+rid):
+                consent=st.checkbox("已閱讀此初稿，要求轉成正式分鏡並再次查證（最多 2 次 GPT 呼叫）。")
+                if st.form_submit_button("規劃分鏡",use_container_width=True):
+                    def execute():
+                        if not consent:
+                            raise PermissionError()
+                        path,used=prepare_live(BASE,client(),registry(),rid,operator=operator,confirmed=consent)
+                        st.success("分鏡已保存："+path.stem[:12]+"｜API 次數："+str(used)+"。請到分鏡與查證工作區。")
+                    perform(execute)
 
 
 def packages_view(data):
@@ -137,6 +210,26 @@ def packages_view(data):
         st.caption("分鏡包指定片尾來源")
         st.text(str(card.get("url","")))
     evidence_view(content)
+    if operator:
+        with st.form("render_"+pid):
+            st.caption("核准僅限目前這份分鏡和證據；完成後仍須人工看片。")
+            facts=st.checkbox("已逐條核對官方原文、適用對象及現行有效性。")
+            language=st.checkbox("已核對越南語、繁中翻譯與角色聲線。")
+            risk=st.checkbox("已核對風險、文化尊重及不保證結果。")
+            mode=st.selectbox("影片畫質",["快速","標準","高畫質"])
+            offline=st.checkbox("僅使用已有素材離線重編碼")
+            limit=st.slider("本次圖片／語音呼叫上限",1,13,13)
+            consent=st.checkbox("同意製作目前分鏡；非離線操作可能產生 API 費用。")
+            if st.form_submit_button("生成或重新合成 MP4",use_container_width=True):
+                def execute():
+                    if not all((facts,language,risk,consent)):
+                        raise PermissionError()
+                    progress=st.empty()
+                    output,receipt=render_reviewed(BASE,None if offline else client(),registry(),pid,
+                        operator=operator,confirmed=consent,facts_confirmed=facts,language_confirmed=language,
+                        risk_confirmed=risk,limit=limit,offline=offline,mode=mode,on_event=progress.text)
+                    st.success("影片已完成："+str(round(receipt["seconds"],1))+"秒；到歷史作品看片。")
+                perform(execute)
 
 
 def outputs_view(data):
@@ -198,6 +291,24 @@ def memory_view():
         if sample.is_file() and not sample.is_symlink():
             st.caption(role["name"]+"｜已存在的試聽素材")
             st.audio(str(sample))
+    if operator:
+        with st.form("audition"):
+            consent=st.checkbox("同意產生兩位角色試聽音檔（最多 2 次配音請求）。")
+            if st.form_submit_button("產生缺少的試聽素材",use_container_width=True):
+                def execute():
+                    if not consent:
+                        raise PermissionError()
+                    audition(BASE,client(),operator=operator,confirmed=consent)
+                    st.rerun()
+                perform(execute)
+        if not (DEFAULT_DIR/"approved_voices.json").exists():
+            with st.form("voice_approval"):
+                listened=st.checkbox("已實際試聽 Mai 與 Minh，確認兩個聲音均適合指定角色。")
+                if st.form_submit_button("核准本版聲線",use_container_width=True):
+                    def execute():
+                        confirm_voices(BASE,operator=operator,listened=listened)
+                        st.rerun()
+                    perform(execute)
     st.subheader("跨集改善記憶")
     rows=memory_summary(BASE)
     if rows:
