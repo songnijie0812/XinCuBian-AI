@@ -14,7 +14,7 @@ from agent_core import ResponseBudget
 from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
 from agent_cinema import scene_direction, DIRECTOR_PROMPT, SOURCE_CARD_SECONDS, BEATS, SHOT_TYPES, MOTIONS
-from agent_quality import inspect_plan
+from agent_quality import inspect_plan, dialogue_issues
 from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
 from agent_sources_card import select_source, make_card
 
@@ -129,7 +129,9 @@ def request_brand_storyboard(client, model, soul, draft, narrative_seconds, bran
 若原稿幕數較多，合併相鄰情境；若原稿有其他說話者，由 Mai 或 Minh 轉述。
 保留原稿已查證的事實、適用範圍、限制與條件，不新增事實，不把不確定變成肯定。
 一幕只有一位說話者（Mai 或 Minh），dialogue 僅越南語、zh 為等義繁中字幕。
-visual 最多 1200 字，dialogue 最多 260 字，zh 最多 120 字。不要把整份腳本塞入一幕。
+visual 最多 1200 字；dialogue 最多 28 個空白分詞且 175 字元，zh 最多 64 字元。
+每幕對白與字幕都只寫實際說出口的單一角色句子，禁止 Mai:、Minh:、職員:、旁白: 等角色標籤或同幕多角色對話。不要把整份腳本塞入一幕。
+畫面不得要求生成政府機關標誌、電話、網址、QR Code、證件內容等文字；由查證後的字幕及程式片尾呈現。
 每幕必須有實際可朗讀的越南語台詞及對應繁中字幕；無聲畫面合併至有台詞的幕，不輸出空白文字、空字幕、佔位符或僅音效。
 角色外觀及聲線由宿主固定，不需要模型重述。只回傳符合指定結構的分鏡。
 """
@@ -169,6 +171,10 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
         check_brand_plan(plan, binding)
         if any(scene["speaker"] not in binding["voices"] for scene in plan["scenes"]):
             raise ValueError("正式品牌分鏡僅允許 Mai 或 Minh 說話")
+        for scene in plan["scenes"]:
+            issues=dialogue_issues(scene)
+            if issues:
+                raise StoryboardFieldError(f"第 {scene['id']} 幕：{issues[0][1]}")
         return plan
 
     if review_note is not None and (not isinstance(review_note,str) or not review_note.strip() or len(review_note)>1000 or previous is None):
@@ -224,6 +230,8 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
 不得新增原文不支持的優惠、資格、流程或使用規定。禁止憑空生成來源。
 只回傳指定結構 JSON：scenes 4–6 幕，每幕 visual、speaker、dialogue（越南語）、
 zh（繁中對照）及 beat/shot/motion。每幕一位說話者且有實際可朗讀台詞與對應字幕，不可留空或使用佔位符；
+dialogue 只用越南語，最多 28 個空白分詞且 175 字元；zh 必須是等義繁中，最多 64 字元。禁止角色標籤、同幕多角色或中文重複。
+畫面不得生成官方標誌、電話、網址、QR Code 及證件文字，由查證字幕與程式片尾呈現。
 無聲場景合併到其他幕。角色外觀由宿主設定。不得輸出證據核准報告。後續將獨立重新查證。
 """,
             input="請輸出修正分鏡 JSON：" + json.dumps({
@@ -338,7 +346,7 @@ def render(client, package, approval, folder, *, max_calls=13, mode="快速", lo
         with Image.open(temp) as im:
             im.verify()
         temp.replace(path)
-    style="明亮溫暖的半寫實電影級成年人物、自然表情、尊重文化、虛構角色、直式構圖、無文字與水印。"
+    style="明亮溫暖的半寫實電影級成年人物、自然表情、尊重文化、虛構角色、直式構圖。不得繪製任何文字、數字、電話號碼、網址、QR Code、官方標誌或可辨識證件內容；即使場景描述要求也不畫。字幕及來源卡由程式另外合成。"
     ref=folder/"characters.png"
     if ref.exists() and file_digest(ref) != binding["image_sha256"]:
         raise ValueError("輸出資料夾內角色參考圖已改動。")
