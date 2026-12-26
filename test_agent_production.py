@@ -184,6 +184,44 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(result["content"]["status"],"awaiting_human_review")
             validate_package(result,result["sha256"])
 
+    def test_dialogue_rejects_mixed_speakers_and_duplicate_chinese(self):
+        from agent_quality import dialogue_issues
+        cases = [
+            ("Mai: Xin chào! Minh: Vâng.", "你好！", "speaker_label"),
+            ("Xin chào! 職員：你好", "你好！", "dialogue_language"),
+            ("請看官方網站", "請看官方網站", "dialogue_language"),
+            ("Xin chào!", "Xin chào!", "subtitle_language"),
+            ("xin " * 29, "你好", "dialogue_too_long"),
+            ("Xin chào!", "好" * 65, "dialogue_too_long"),
+        ]
+        for vi, zh, code in cases:
+            with self.subTest(code=code):
+                self.assertIn(code, {k for k,_ in dialogue_issues({"dialogue":vi,"zh":zh})})
+        self.assertEqual(dialogue_issues({"dialogue":"Mai ơi, mình đi nhé!", "zh":"阿梅，我們走吧！"}),[])
+        self.assertEqual(dialogue_issues({"dialogue":"Lúc 08:00 nhé!", "zh":"早上08:00喔！"}),[])
+
+    def test_retries_mixed_speaker_before_screen(self):
+        from types import SimpleNamespace
+        from agent_core import ResponseBudget
+        import copy
+        template=fixture(with_card=True)["content"]
+        draft="original fixture draft"
+        run={**template,"run_id":"a"*12,"topic":"fixture","draft":draft,
+             "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
+        invalid=copy.deepcopy(template["plan"]["scenes"])
+        invalid[0]["dialogue"]="Mai: Xin chào! Minh: Vâng."
+        responses=iter([{"scenes":invalid},{"scenes":template["plan"]["scenes"]}])
+        calls=[]
+        def create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text=json.dumps(next(responses),ensure_ascii=False))
+        budget=ResponseBudget(SimpleNamespace(responses=SimpleNamespace(create=create)),3)
+        with patch("agent_production.approved_reference",return_value=(template["brand"],b"")),patch("video_gate.diagnose_sources",return_value=(run["sources"],[])),patch("video_gate.screen_script",return_value=(template["report"],True)) as screen:
+            result=prepare(budget,"mock","fixture soul",run,None)
+            self.assertIn("說話者標籤",calls[1]["instructions"])
+            screen.assert_called_once()
+            self.assertEqual(result["content"]["plan"]["scenes"][0]["dialogue"],"Xin chào!")
+
     def test_empty_field_remains_blocked_with_precise_diagnostic(self):
         from agent_job import error_location
         from agent_production import StoryboardFieldError
