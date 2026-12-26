@@ -150,7 +150,10 @@ class ProductionTests(unittest.TestCase):
         draft="original fixture draft"
         run={**template,"run_id":"a"*12,"topic":"fixture","draft":draft,
              "draft_sha256":hashlib.sha256(draft.encode()).hexdigest()}
-        responses=iter([{"scenes":[]},{"scenes":template["plan"]["scenes"]}])
+        import copy
+        invalid=copy.deepcopy(template["plan"]["scenes"])
+        invalid[2]["zh"]="   "
+        responses=iter([{"scenes":invalid},{"scenes":template["plan"]["scenes"]}])
         calls=[]
         def create(**kwargs):
             calls.append(kwargs)
@@ -160,17 +163,38 @@ class ProductionTests(unittest.TestCase):
             result=prepare(budget,"mock","fixture soul",run,None)
             self.assertEqual(len(calls),2)
             self.assertIn("前一次分鏡格式未通過",calls[1]["instructions"])
+            self.assertIn("第 3 幕欄位 zh 為空",calls[1]["instructions"])
             fmt=calls[0]["text"]["format"]
             self.assertEqual(fmt["type"],"json_schema")
             self.assertTrue(fmt["strict"])
             fields=fmt["schema"]["properties"]["scenes"]["items"]["properties"]
             self.assertEqual(fields["speaker"]["enum"],["Mai","Minh"])
+            import re
+            for key, limit in (("visual",1200),("dialogue",260),("zh",120)):
+                self.assertEqual(fields[key]["minLength"],1)
+                self.assertEqual(fields[key]["maxLength"],limit)
+                self.assertIsNone(re.search(fields[key]["pattern"],"   "))
+                self.assertIsNotNone(re.search(fields[key]["pattern"],"  內容"))
+            array_schema=fmt["schema"]["properties"]["scenes"]
+            self.assertEqual((array_schema["minItems"],array_schema["maxItems"]),(4,6))
             self.assertIn("合併相鄰情境",calls[0]["instructions"])
             self.assertEqual(json.loads(calls[0]["input"])["screened_script"],draft)
             self.assertEqual(result["content"]["plan"]["characters"],template["brand"]["profile"]["description"])
             screen.assert_called_once()
             self.assertEqual(result["content"]["status"],"awaiting_human_review")
             validate_package(result,result["sha256"])
+
+    def test_empty_field_remains_blocked_with_precise_diagnostic(self):
+        from agent_job import error_location
+        from agent_production import StoryboardFieldError
+        plan=fixture()["content"]["plan"]
+        plan["scenes"][1]["dialogue"]=" "
+        with self.assertRaises(StoryboardFieldError):
+            try:
+                safe_plan(plan)
+            except StoryboardFieldError as exc:
+                self.assertIn("第 2 幕欄位 dialogue 為空",error_location(exc))
+                raise
 
     def test_adaptive_duration_retains_legacy(self):
         self.assertEqual(target_duration({"claims":[{}]*3}),45)
