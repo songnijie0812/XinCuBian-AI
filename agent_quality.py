@@ -1,5 +1,33 @@
 """Deterministic creative/technical diagnostics; never replaces fact or human review."""
+import re
 import unicodedata
+
+
+# Mechanical checks only: a language model / human still checks meaning and translation.
+CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+LATIN = re.compile(r"[A-Za-zÀ-ỹĐđ]")
+SPEAKER_LABEL = re.compile(
+    r"(?<![\w])(?:Mai|Minh|nhân viên|lễ tân|staff|narrator|người dẫn chuyện|職員|櫃台|櫃檯|旁白|阿梅|阿明)\s*[:：]",
+    re.IGNORECASE,
+)
+MAX_DIALOGUE_WORDS = 28
+MAX_DIALOGUE_CHARS = 175
+MAX_ZH_CHARS = 64
+
+def dialogue_issues(scene):
+    """Reject common mixed-language, multi-speaker and dense-caption failures."""
+    vi=unicodedata.normalize("NFC",scene["dialogue"]).strip()
+    zh=unicodedata.normalize("NFC",scene["zh"]).strip()
+    issues=[]
+    if SPEAKER_LABEL.search(vi) or SPEAKER_LABEL.search(zh):
+        issues.append(("speaker_label","台詞含說話者標籤；每幕只可保留一位角色的純台詞"))
+    if CJK.search(vi) or not LATIN.search(vi):
+        issues.append(("dialogue_language","dialogue 必須為越南語，不可含中文"))
+    if not CJK.search(zh) or vi.casefold()==zh.casefold():
+        issues.append(("subtitle_language","zh 必須為對應繁中字幕，不可直接重複越南語"))
+    if len(vi.split())>MAX_DIALOGUE_WORDS or len(vi)>MAX_DIALOGUE_CHARS or len(zh)>MAX_ZH_CHARS:
+        issues.append(("dialogue_too_long","每幕台詞最多 28 個越南語空白分詞／175 字元，繁中最多 64 字元"))
+    return issues
 
 
 def inspect_plan(plan,timeline=None, *, target_seconds=30, source_card_seconds=0):
@@ -19,6 +47,8 @@ def inspect_plan(plan,timeline=None, *, target_seconds=30, source_card_seconds=0
     if len(set(labels))<len(labels):
         warn("scene_repetition","部分畫面描述完全重複")
     for s in scenes:
+        for code, message in dialogue_issues(s):
+            warn(code, f"第{s['id']}幕：{message}")
         if len(s["dialogue"].split())>22:
             warn("dialogue_too_long",f"第{s['id']}幕對白較長，可能影響分鏡節奏")
     result={"plan_scene_count":len(scenes),"warnings":warnings,"human_review_required":True,
