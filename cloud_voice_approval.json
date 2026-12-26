@@ -1,0 +1,5 @@
+{
+  "profile_sha256": "f6b7a7cb848ef627eeb725c6ce94a938c0e3f31f0784268e3cde16c7e95ef62e",
+  "image_sha256": "3347ed98bb149988a7cc5332cbf364a8efc6b4c302de7e0b5b289a489d0ebdd1",
+  "voices": {"Mai": "coral", "Minh": "onyx"}
+}
