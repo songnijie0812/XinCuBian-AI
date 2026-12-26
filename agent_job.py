@@ -14,7 +14,7 @@ from agent_policy import BASE
 from agent_brand import DEFAULT_DIR, approved_reference
 from agent_dashboard_actions import run_live, prepare_live, render_reviewed, render_draft, bounded
 from agent_dashboard_data import get_run, get_package, inspect_output, read_object
-from agent_production import validate_run, validate_package, write_json, file_digest
+from agent_production import validate_run, validate_package, write_json, file_digest, StoryboardFieldError
 
 JOB_ID=re.compile(r"[a-f0-9]{12}")
 
@@ -26,7 +26,10 @@ def error_location(exc):
     frames=[f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name in allowed]
     if frames:
         f=frames[-1]
-        return f"{type(exc).__name__} / {Path(f.filename).name}:{f.lineno} ({f.name})"
+        label = f"{type(exc).__name__} / {Path(f.filename).name}:{f.lineno} ({f.name})"
+        if isinstance(exc, StoryboardFieldError):
+            label += "；" + str(exc)
+        return label
     return type(exc).__name__
 
 
