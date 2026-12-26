@@ -1,0 +1,78 @@
+name: XinCuBian daily agent
+run-name: ${{ (github.event.repository.private && ((github.event_name == 'schedule' && vars.XINCUBIAN_DAILY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.live))) && 'XinCuBian live' || 'XinCuBian check' }}
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: '生成待審影片（需要私人儲存庫及 API secret）'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: xincubian-daily-agent
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' && !inputs.live
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements_agent.txt
+      - run: python -m unittest test_agent_scheduler test_agent_cloud
+      - run: python agent_cloud.py
+  production:
+    if: github.event.repository.private && github.run_attempt == '1' && ((github.event_name == 'schedule' && vars.XINCUBIAN_DAILY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.live))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore previous private state (fail closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reject missing previous snapshots instead of silently resetting memory or repeating charges.
+          previous=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/agent-daily.yml/runs" -f per_page=100 --paginate --jq ".workflow_runs[] | select(.display_title == \"XinCuBian live\" and .run_number < $GITHUB_RUN_NUMBER) | .id" | sed -n '1p')
+          if [ -n "$previous" ]; then
+            gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name xincubian-state --dir .
+            test -f data/cloud_state.json
+          else
+            echo "首次雲端執行：建立獨立任務記憶。"
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install media fonts and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-dejavu-core
+          pip install -r requirements_agent.txt
+      - name: Generate or resume today's review draft
+        id: production
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          XINCUBIAN_PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: python agent_cloud.py --live
+      - name: Save private state and drafts
+        if: ${{ always() && (steps.production.outcome == 'success' || steps.production.outcome == 'failure') && github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: xincubian-state
+          path: |
+            data/
+            outputs/
+          if-no-files-found: error
+          retention-days: 30
