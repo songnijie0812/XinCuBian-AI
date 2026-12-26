@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, date, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from agent_scheduler import tick, TZ
+from agent_scheduler import tick, TZ, status
 from agent_job import new_job
 from agent_production import write_json
 
@@ -18,6 +18,23 @@ class SchedulerTests(unittest.TestCase):
             tick(base, DAY, live=True, not_before=date(2027,1,4))
             run.assert_not_called()
             self.assertFalse((base/"data").exists())
+
+    def test_status_is_read_only_and_distinguishes_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("agent_scheduler.produce") as run:
+            base=Path(tmp)
+            messages=[]
+            status(base,DAY,emit=messages.append)
+            self.assertIn("沒有此主機的排程觸發紀錄"," ".join(messages))
+            self.assertFalse((base/"data").exists())
+            job=new_job(base)
+            folder=base/"data"/"agent_schedule"
+            folder.mkdir()
+            write_json(folder/"day-2026-12-26.json",{"day":"2026-12-26","attempts":1,"job_id":job["job_id"]})
+            messages=[]
+            status(base,DAY,emit=messages.append)
+            self.assertIn("觸發次數：1"," ".join(messages))
+            self.assertIn("尚未確認產出待審影片"," ".join(messages))
+            run.assert_not_called()
 
     def test_success_does_not_repeat(self):
         with tempfile.TemporaryDirectory() as tmp, patch("agent_scheduler.produce",return_value=0) as run:
