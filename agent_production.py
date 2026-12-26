@@ -23,6 +23,12 @@ DURATION = 30  # legacy packages
 CURRENT_DURATIONS = (45, 60)
 ALLOWED_NARRATIVE_SECONDS = {d-offset for d in (DURATION, *CURRENT_DURATIONS) for offset in (0, SOURCE_CARD_SECONDS)}
 VOICES = {"coral", "onyx", "sage", "alloy"}
+SCENE_TEXT_LIMITS = {"visual": 1200, "dialogue": 260, "zh": 120}
+
+
+class StoryboardFieldError(ValueError):
+    """Only host-generated field diagnostics; never contains model output."""
+
 
 
 def digest(obj):
@@ -78,10 +84,12 @@ def safe_plan(plan, narrative_seconds=DURATION):
         if not isinstance(s,dict):
             raise ValueError("分鏡格式不正確")
         scene = {k:s.get(k) for k in ("visual","speaker","dialogue","zh")}
-        if any(not isinstance(v,str) or not v.strip() for v in scene.values()):
-            raise ValueError("分鏡缺少內容")
-        if len(scene["dialogue"])>260 or len(scene["zh"])>120 or len(scene["visual"])>1200:
-            raise ValueError("分鏡文字超出上限")
+        for key, value in scene.items():
+            if not isinstance(value,str) or not value.strip():
+                raise StoryboardFieldError(f"第 {i+1} 幕欄位 {key} 為空或非字串")
+        for key, limit in SCENE_TEXT_LIMITS.items():
+            if len(scene[key]) > limit:
+                raise StoryboardFieldError(f"第 {i+1} 幕欄位 {key} 超過 {limit} 字元")
         scene.update({k:s[k] for k in ("beat","shot","motion") if k in s})
         clean["scenes"].append(scene_direction(scene,i,len(raw_scenes)))
     clean = normalize(clean, narrative_seconds)
@@ -99,32 +107,39 @@ def target_duration(report):
     return 60 if len(claims) >= 4 else 45
 
 
-def request_brand_storyboard(client, model, soul, draft, narrative_seconds, brand, memory, retry=False):
-    """Build an autonomous storyboard, not the legacy web UI's verbatim converter."""
-    fields = {key: {"type": "string"} for key in ("visual", "dialogue", "zh")}
+def brand_storyboard_format():
+    fields = {key: {"type": "string", "minLength": 1, "maxLength": limit,
+                    "pattern": r"\S"} for key, limit in SCENE_TEXT_LIMITS.items()}
     for key, values in (("speaker", ("Mai", "Minh")), ("beat", BEATS),
                         ("shot", SHOT_TYPES), ("motion", MOTIONS)):
         fields[key] = {"type": "string", "enum": list(values)}
     schema = {"type": "object", "properties": {"scenes": {
-        "type": "array", "items": {"type": "object", "properties": fields,
+        "type": "array", "minItems": 4, "maxItems": 6,
+        "items": {"type": "object", "properties": fields,
         "required": list(fields), "additionalProperties": False}}},
         "required": ["scenes"], "additionalProperties": False}
+    return {"type": "json_schema", "name": "brand_storyboard",
+            "strict": True, "schema": schema}
+
+
+def request_brand_storyboard(client, model, soul, draft, narrative_seconds, brand, memory, retry=None):
+    """Build an autonomous storyboard, not the legacy web UI's verbatim converter."""
     instructions = soul + "\n" + brand_prompt() + DIRECTOR_PROMPT + lessons_prompt(memory) + """
 將初篩腳本轉成 4～6 幕（優先 6 幕）的精簡雙語情境短劇，不是逐字搬運原稿格式。
 若原稿幕數較多，合併相鄰情境；若原稿有其他說話者，由 Mai 或 Minh 轉述。
 保留原稿已查證的事實、適用範圍、限制與條件，不新增事實，不把不確定變成肯定。
 一幕只有一位說話者（Mai 或 Minh），dialogue 僅越南語、zh 為等義繁中字幕。
 visual 最多 1200 字，dialogue 最多 260 字，zh 最多 120 字。不要把整份腳本塞入一幕。
+每幕必須有實際可朗讀的越南語台詞及對應繁中字幕；無聲畫面合併至有台詞的幕，不輸出空白文字、空字幕、佔位符或僅音效。
 角色外觀及聲線由宿主固定，不需要模型重述。只回傳符合指定結構的分鏡。
 """
     if retry:
-        instructions += "\n前一次分鏡格式未通過。請確保只有 4～6 幕、每幕有非空字串欄位、固定說話者及有效導演欄位，且符合字數上限。不得刪除重要事實或改變原意。"
+        instructions += "\n前一次分鏡格式未通過：" + retry + "。請確保只有 4～6 幕、每幕有非空字串欄位、固定說話者及有效導演欄位，且符合字數上限。不得刪除重要事實或改變原意。"
     response = client.responses.create(
         model=model, instructions=instructions,
         input=json.dumps({"screened_script": draft, "narrative_seconds": narrative_seconds},
                          ensure_ascii=False),
-        text={"format": {"type": "json_schema", "name": "brand_storyboard",
-                         "strict": True, "schema": schema}}, max_output_tokens=6500)
+        text={"format": brand_storyboard_format()}, max_output_tokens=6500)
     raw = json.loads(response.output_text)
     if not isinstance(raw, dict):
         raise ValueError("分鏡格式不正確")
@@ -161,11 +176,12 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
     if previous is None:
         # Retry model formatting once, not source integrity or review failures.
         # At most two plan calls plus one independent evidence screen.
+        retry_reason = None
         for attempt in range(2):
             try:
                 raw_plan = request_brand_storyboard(
                     client, model, soul, run["draft"], narrative_seconds, brand, memory,
-                    retry=bool(attempt),
+                    retry=retry_reason,
                 )
                 plan = finalize_plan(raw_plan)
                 break
@@ -173,6 +189,7 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
                 # Do not retry external errors or expose model-generated data.
                 if attempt:
                     raise
+                retry_reason = str(exc) if isinstance(exc, StoryboardFieldError) else "幕數、角色或其他 JSON 欄位不合規"
     else:
         # Re-plan only the blocked storyboard. Neither reuse nor edit its review.
         from evidence_engine import build_index
@@ -205,20 +222,20 @@ def prepare(client, model, soul, run, registry, *, brand_folder=DEFAULT_DIR, mem
 改變分類或宣稱查證成功。保留適用條件與地區、故事核心、越南語與繁中語意一致、
 固定角色 Mai / Minh。純虛構情境不應寫成通用現實事實。若資訊不足，縮小故事範圍；
 不得新增原文不支持的優惠、資格、流程或使用規定。禁止憑空生成來源。
-只回傳 JSON：characters 字串、scenes 4–6 幕，每幕 visual、speaker、dialogue（越南語）、
-zh（繁中對照）字串；每幕一位說話者；不得輸出證據核准報告。後續將獨立重新查證。
+只回傳指定結構 JSON：scenes 4–6 幕，每幕 visual、speaker、dialogue（越南語）、
+zh（繁中對照）及 beat/shot/motion。每幕一位說話者且有實際可朗讀台詞與對應字幕，不可留空或使用佔位符；
+無聲場景合併到其他幕。角色外觀由宿主設定。不得輸出證據核准報告。後續將獨立重新查證。
 """,
             input="請輸出修正分鏡 JSON：" + json.dumps({
                 "original_script": run["draft"], "blocked_storyboard": old["plan"],
                 "previous_claims": failed, "human_review_note": review_note or old.get("human_revision", {}).get("note"),
                 "previous_errors": old.get("report", {}).get("validation_errors", []),
                 "official_evidence": excerpts, "duration": narrative_seconds}, ensure_ascii=False),
-            text={"format": {"type": "json_object"}}, max_output_tokens=3500)
+            text={"format": brand_storyboard_format()}, max_output_tokens=6500)
         raw_plan = json.loads(response.output_text)
-        if not isinstance(raw_plan, dict) or not isinstance(raw_plan.get("characters"), str):
+        if not isinstance(raw_plan, dict):
             raise ValueError("修正分鏡格式無效")
-        if brand["description"] not in raw_plan["characters"]:
-            raw_plan["characters"] = brand["description"] + "。" + raw_plan["characters"]
+        raw_plan["characters"] = brand["description"]
         plan = finalize_plan(raw_plan)
     # LLM 轉分鏡可能新增事實；查證精確的最終分鏡，而非沿用舊報告。
     report, ok = screen_script(client, model, storyboard_text(plan), run["sources"], {}, evidence=run["evidence"])
