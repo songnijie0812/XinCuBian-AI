@@ -170,7 +170,7 @@ class ProductionTests(unittest.TestCase):
             fields=fmt["schema"]["properties"]["scenes"]["items"]["properties"]
             self.assertEqual(fields["speaker"]["enum"],["Mai","Minh"])
             import re
-            for key, limit in (("visual",1200),("dialogue",260),("zh",120)):
+            for key, limit in (("visual",1200),("dialogue",175),("zh",64)):
                 self.assertEqual(fields[key]["minLength"],1)
                 self.assertEqual(fields[key]["maxLength"],limit)
                 self.assertIsNone(re.search(fields[key]["pattern"],"   "))
@@ -178,6 +178,8 @@ class ProductionTests(unittest.TestCase):
             array_schema=fmt["schema"]["properties"]["scenes"]
             self.assertEqual((array_schema["minItems"],array_schema["maxItems"]),(4,6))
             self.assertIn("合併相鄰情境",calls[0]["instructions"])
+            self.assertIn("120 字元",calls[0]["instructions"])
+            self.assertIn("針對不合規的幕重寫",calls[1]["instructions"])
             self.assertEqual(json.loads(calls[0]["input"])["screened_script"],draft)
             self.assertEqual(result["content"]["plan"]["characters"],template["brand"]["profile"]["description"])
             screen.assert_called_once()
