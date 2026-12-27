@@ -14,7 +14,7 @@ from agent_core import ResponseBudget
 from agent_brand import DEFAULT_DIR, approved_reference, check_brand_plan
 from agent_policy import brand_prompt
 from agent_cinema import scene_direction, DIRECTOR_PROMPT, SOURCE_CARD_SECONDS, BEATS, SHOT_TYPES, MOTIONS
-from agent_quality import inspect_plan, dialogue_issues
+from agent_quality import inspect_plan, dialogue_issues, MAX_DIALOGUE_CHARS, MAX_ZH_CHARS
 from agent_reflection import DEFAULT_MEMORY, lessons_prompt, remember
 from agent_sources_card import select_source, make_card
 
@@ -23,7 +23,10 @@ DURATION = 30  # legacy packages
 CURRENT_DURATIONS = (45, 60)
 ALLOWED_NARRATIVE_SECONDS = {d-offset for d in (DURATION, *CURRENT_DURATIONS) for offset in (0, SOURCE_CARD_SECONDS)}
 VOICES = {"coral", "onyx", "sage", "alloy"}
+# Keep legacy read limits for existing storyboard packages.
 SCENE_TEXT_LIMITS = {"visual": 1200, "dialogue": 260, "zh": 120}
+GENERATION_TEXT_LIMITS = {**SCENE_TEXT_LIMITS, "dialogue": MAX_DIALOGUE_CHARS, "zh": MAX_ZH_CHARS}
+CONCISE_DIALOGUE = "優先使用 6 幕，每幕以 18 個越南語空白分詞、120 字元及繁中 45 字元以內為目標；簡化措辭而不省略關鍵適用條件。"
 
 
 class StoryboardFieldError(ValueError):
@@ -109,7 +112,7 @@ def target_duration(report):
 
 def brand_storyboard_format():
     fields = {key: {"type": "string", "minLength": 1, "maxLength": limit,
-                    "pattern": r"\S"} for key, limit in SCENE_TEXT_LIMITS.items()}
+                    "pattern": r"\S"} for key, limit in GENERATION_TEXT_LIMITS.items()}
     for key, values in (("speaker", ("Mai", "Minh")), ("beat", BEATS),
                         ("shot", SHOT_TYPES), ("motion", MOTIONS)):
         fields[key] = {"type": "string", "enum": list(values)}
@@ -134,9 +137,9 @@ visual 最多 1200 字；dialogue 最多 28 個空白分詞且 175 字元，zh �
 畫面不得要求生成政府機關標誌、電話、網址、QR Code、證件內容等文字；由查證後的字幕及程式片尾呈現。
 每幕必須有實際可朗讀的越南語台詞及對應繁中字幕；無聲畫面合併至有台詞的幕，不輸出空白文字、空字幕、佔位符或僅音效。
 角色外觀及聲線由宿主固定，不需要模型重述。只回傳符合指定結構的分鏡。
-"""
+""" + CONCISE_DIALOGUE
     if retry:
-        instructions += "\n前一次分鏡格式未通過：" + retry + "。請確保只有 4～6 幕、每幕有非空字串欄位、固定說話者及有效導演欄位，且符合字數上限。不得刪除重要事實或改變原意。"
+        instructions += "\n前一次分鏡格式未通過：" + retry + "。請確保只有 4～6 幕、每幕有非空字串欄位、固定說話者及有效導演欄位，且符合字數上限。針對不合規的幕重寫簡短句子；必要時重新分配相鄰幕的資訊。不得刪除重要事實或改變原意。" + CONCISE_DIALOGUE
     response = client.responses.create(
         model=model, instructions=instructions,
         input=json.dumps({"screened_script": draft, "narrative_seconds": narrative_seconds},
@@ -233,7 +236,7 @@ zh（繁中對照）及 beat/shot/motion。每幕一位說話者且有實際可�
 dialogue 只用越南語，最多 28 個空白分詞且 175 字元；zh 必須是等義繁中，最多 64 字元。禁止角色標籤、同幕多角色或中文重複。
 畫面不得生成官方標誌、電話、網址、QR Code 及證件文字，由查證字幕與程式片尾呈現。
 無聲場景合併到其他幕。角色外觀由宿主設定。不得輸出證據核准報告。後續將獨立重新查證。
-""",
+""" + CONCISE_DIALOGUE,
             input="請輸出修正分鏡 JSON：" + json.dumps({
                 "original_script": run["draft"], "blocked_storyboard": old["plan"],
                 "previous_claims": failed, "human_review_note": review_note or old.get("human_revision", {}).get("note"),
