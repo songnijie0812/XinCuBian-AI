@@ -252,3 +252,44 @@ def render_visual_studio(client, model, base_dir, soul=""):
         encoded=base64.b64encode(out.read_bytes()).decode('ascii')
         st.markdown(f'<div style="display:flex;justify-content:center"><video controls playsinline preload="metadata" style="width:{width}px;max-width:100%;max-height:65vh;object-fit:contain" src="data:video/mp4;base64,{encoded}"></video></div>',unsafe_allow_html=True)
         st.download_button('下載 MP4',out.read_bytes(),'new_neighbor.mp4','video/mp4',key='mp4_'+folder.name)
+
+        st.subheader('📤 發布到 Instagram Reels')
+        if demo:
+            st.warning('虛構測試影片不可發布。請切換到正式腳本模式，'
+                       '通過證據閘門與人工確認後再發布。')
+        else:
+            caption=st.text_area('Reel caption',key='ig_caption_'+folder.name,
+                                 help='最多 2,200 字元')
+            ai_label=st.checkbox('標示為 AI 生成內容',value=True,
+                                 key='ig_ai_'+folder.name)
+            human_ok=st.checkbox(
+                '我已人工確認影片、翻譯、來源與發布內容，同意發布到 @xincubian.ai',
+                key='ig_human_'+folder.name)
+            if st.button('直接上傳並發布 Reel',disabled=not human_ok,
+                         key='ig_publish_'+folder.name):
+                import os as _os
+                from instagram_publisher import InstagramClient, InstagramError
+                env=dict(_os.environ)
+                try:
+                    for _key in ('INSTAGRAM_ACCESS_TOKEN','INSTAGRAM_USER_ID',
+                                 'INSTAGRAM_LOGIN_MODE','INSTAGRAM_API_HOST',
+                                 'INSTAGRAM_API_VERSION'):
+                        if _key in st.secrets and _key not in env:
+                            env[_key]=str(st.secrets[_key])
+                except Exception:
+                    pass  # No secrets.toml locally; env vars still work.
+                try:
+                    with st.spinner('上傳影片並等待 Instagram 處理…'):
+                        client=InstagramClient.from_env(env)
+                        result=client.publish_reel_file(
+                            video_file=out,caption=caption,
+                            ai_generated=ai_label)
+                    st.success('已發布 Reel，media ID：'+result['media_id'])
+                    if result.get('permalink'):
+                        st.markdown('[開啟 Reel]('+result['permalink']+')')
+                except InstagramError as e:
+                    st.error('發布失敗：'+str(e))
+                    st.info('請確認已設定 INSTAGRAM_ACCESS_TOKEN 與 '
+                            'INSTAGRAM_USER_ID（環境變數或 Streamlit secrets），'
+                            '設定方式見 docs/INSTAGRAM_SETUP.md。'
+                            '若錯誤發生在處理階段，請勿直接重複發布。')

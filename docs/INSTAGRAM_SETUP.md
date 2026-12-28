@@ -9,21 +9,21 @@ Login 設定。Instagram Login 僅保留給既有 App；本專案程式因此預
 `INSTAGRAM_LOGIN_MODE=unified`，並保留
 `INSTAGRAM_LOGIN_MODE=instagram` 作為舊 App 相容模式。
 
-> 目前程式與 GitHub Actions workflow 已完成離線測試，但尚未使用真實
-> Instagram 憑證做 live 發布測試。第一次正式發布前，請先完成本文件的
-> Meta App、GitHub Secrets 與 check mode 驗證。
+> 2026-12-28 已完成 Meta App、商家資產組合、Unified Login token 與
+> GitHub Secrets 設定，workflow check mode 實測成功並確認帳號為
+> `@xincubian.ai`。尚未實際發布 Reel；第一次發布前仍須人工確認影片。
 
 ## 架構與人工審核原則
 
 ```text
 人工審核通過的 MP4
         │
-        ▼
-公開 HTTPS video_url（Meta 伺服器可直接下載）
+        ├─ 主要路徑：Streamlit / CLI 直接上傳檔案
+        │    resumable upload（rupload.facebook.com）
         │
-        ▼
-GitHub Actions（手動 workflow_dispatch）
-        │  讀取 GitHub Secrets 中的 Instagram token
+        └─ 備選路徑：GitHub Actions + 公開 HTTPS video_url
+             （Meta 伺服器自行下載）
+        │
         ▼
 Instagram API（Unified Login：graph.facebook.com）
         │  建立 Reels container → 等待處理完成 → media_publish
@@ -48,17 +48,19 @@ Instagram API（Unified Login：graph.facebook.com）
 
 - Instagram 帳號必須是 Creator 或 Business 專業帳號。
   `@xincubian.ai` 已切換為 Creator 帳號，類別為「教育」。
-- 影片必須放在 Meta 可直接下載的公開 HTTPS URL。Unified Login 的
-  content publishing 流程同樣使用 `video_url`，不是把本機 MP4 直接上傳給
-  GitHub Actions 後再轉交 Instagram。
-- 影片 URL 在 container 處理完成前必須持續可下載。Google Drive 分享頁、
-  需要登入的連結、本機 `localhost`、Streamlit 暫存檔路徑都不符合。
+- 主要路徑是直接上傳本機 MP4/MOV：程式以 Meta resumable upload
+  protocol 把檔案 bytes 送到 `rupload.facebook.com`，不需公開影片網址。
+  檔案須為 `.mp4` 或 `.mov`、大於 0 且不超過 1 GB。
+- 備選路徑仍支援公開 HTTPS `video_url`（GitHub Actions workflow 使用
+  此路徑）。影片 URL 在 container 處理完成前必須持續可下載；Google
+  Drive 分享頁、需要登入的連結、本機 `localhost` 都不符合。
+- resumable upload 的 container 不送出 `share_to_feed`（Meta 未將其列為
+  該模式支援參數）；`cover_url` 仍須是公開 HTTPS URL。
 - 建議使用 MP4 或 MOV、直式 9:16，並在發布前確認畫面、聲音、字幕與
   封面。實際格式、長度與檔案大小限制以 Meta 當下文件為準。
 
-公開影片儲存空間可依專案需求選擇物件儲存、CDN 或其他可提供直接檔案
-URL 的服務。不要把尚未公開、含個資或未授權素材的影片放在可猜測的公開
-網址；發布完成且 Instagram 處理結束後，再依保存政策決定是否移除暫存檔。
+直接上傳路徑不需要公開影片儲存空間。若使用 `video_url` 備選路徑，
+不要把尚未公開、含個資或未授權素材的影片放在可猜測的公開網址。
 
 ## 建立 Meta App 與 Unified Login 授權
 
@@ -183,25 +185,49 @@ workflow 本身的權限只有 `contents: read`，並使用 concurrency guard，
 workflow 不需新增 mode/host 欄位即可使用 Unified Login；不要把 token
 寫進 workflow YAML。
 
-## 本機 dry-run
+## 直接上傳發布（主要路徑）
 
-dry-run 只驗證 URL、caption 與 payload，不需要 token，也不會連網：
+Streamlit 正式腳本模式合成 MP4 後，預覽下方有「發布到 Instagram
+Reels」區：填 caption、保持 AI 生成標示、勾選人工確認後按
+「直接上傳並發布 Reel」。虛構測試模式不可發布。憑證從環境變數或
+Streamlit secrets 讀取（`.streamlit/secrets.toml`，切勿 commit）：
+
+```toml
+INSTAGRAM_ACCESS_TOKEN = "<system-user token>"
+INSTAGRAM_USER_ID = "<instagram user id>"
+```
+
+CLI 直接上傳（憑證放環境變數）：
 
 ```bash
 python instagram_publisher.py \
-  --dry-run \
-  --video-url "https://media.example.com/reels/lesson-001.mp4" \
+  --video-file outputs/reviewed/<id>/video.mp4 \
   --caption "中越雙語生活資訊" \
   --ai-generated
 ```
 
-`media.example.com` 只是範例。正式發布時必須換成 Meta 真的能下載的
-公開 HTTPS 影片 URL。
+`--video-file` 與 `--video-url` 只能擇一。成功時輸出 `container_id`、
+`media_id`，若 Meta 回傳 permalink 也會一併顯示。
+
+## 本機 dry-run
+
+dry-run 只驗證檔案／URL、caption 與 payload，不需要 token，也不會連網：
+
+```bash
+python instagram_publisher.py --dry-run \
+  --video-file outputs/reviewed/<id>/video.mp4 \
+  --caption "中越雙語生活資訊" --ai-generated
+
+python instagram_publisher.py --dry-run \
+  --video-url "https://media.example.com/reels/lesson-001.mp4" \
+  --caption "中越雙語生活資訊" --ai-generated
+```
 
 可選參數：
 
 - `--cover-url`：公開 HTTPS 封面圖片 URL。
-- `--share-to-feed` / `--no-share-to-feed`：是否同時顯示於個人檔案 feed。
+- `--share-to-feed` / `--no-share-to-feed`：是否同時顯示於個人檔案 feed（僅 `--video-url` 模式）。
+- `--video-file`：本機 MP4/MOV，直接上傳發布（與 `--video-url` 互斥）。
 - `--ai-generated`：送出 `is_ai_generated=true`，標示 AI 生成內容。
 - `--caption-file`：從 UTF-8 文字檔讀取 caption。
 - `--poll-interval`、`--timeout`：查詢 container 狀態的間隔與逾時秒數。
@@ -269,7 +295,7 @@ AI info 標籤；關閉此欄位不保證不顯示標籤。
 | 缺少 `INSTAGRAM_ACCESS_TOKEN` 或 `INSTAGRAM_USER_ID` | GitHub Secrets 名稱錯誤、放在錯誤 Environment，或 workflow 未取得核准。 |
 | check mode 顯示其他 username | user ID 或 token 授權資產錯誤。停止發布，檢查 business portfolio、`@xincubian.ai` 資產與 Secrets。 |
 | OAuth / permission error | token 過期或被撤銷、權限不足、tester 邀請未接受、App/portfolio 資產不一致，或帳號不是專業帳號。依序檢查 tester、configuration 的 `instagram_basic`／`instagram_content_publish` 與 system user。 |
-| container `ERROR` | Meta 無法下載影片、URL 需要登入、格式不支援或檔案損壞。先用無登入狀態測試 URL，再檢查影片規格。 |
+| container `ERROR` | Meta 無法下載影片、URL 需要登入、格式不支援或檔案損壞。直接上傳時先檢查檔案規格；URL 模式先用無登入狀態測試 URL。 |
 | 等待 container 逾時 | Meta 處理較慢或影片較大。先查 Instagram 是否已發布，不要直接重跑。 |
 | caption 太長 | 縮短到 2,200 字元以內。 |
 | URL 被程式拒絕 | 必須是公開 HTTPS URL，不可使用 localhost、私人 IP 或含密碼的 URL。 |

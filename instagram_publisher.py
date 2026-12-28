@@ -3,8 +3,9 @@
 This module intentionally uses only the Python standard library.  New Meta
 apps use Unified Login (``graph.facebook.com``) by default; existing apps can
 select the legacy Instagram Login host (``graph.instagram.com``) with
-``INSTAGRAM_LOGIN_MODE=instagram``.  Publishing expects a publicly reachable
-HTTPS ``video_url`` that Meta can download.
+``INSTAGRAM_LOGIN_MODE=instagram``.  Publishing either uploads a local
+MP4/MOV file directly with Meta's resumable-upload protocol (primary path)
+or asks Meta to download a publicly reachable HTTPS ``video_url``.
 
 The module never prints the access token.  Callers are responsible for the
 project's human-review gate: importing or constructing a client does not imply
@@ -39,6 +40,9 @@ API_HOSTS_BY_LOGIN_MODE = {
 ALLOWED_API_HOSTS = frozenset(API_HOSTS_BY_LOGIN_MODE.values())
 DEFAULT_BASE_URL = f"https://{API_HOSTS_BY_LOGIN_MODE[DEFAULT_LOGIN_MODE]}"
 MAX_CAPTION_LENGTH = 2200
+MAX_VIDEO_FILE_BYTES = 1024 * 1024 * 1024  # Meta Reels limit: 1 GB
+ALLOWED_VIDEO_EXTENSIONS = frozenset({".mp4", ".mov"})
+UPLOAD_HOST = "rupload.facebook.com"
 _API_VERSION_RE = re.compile(r"^v\d+\.\d+$")
 
 
@@ -88,12 +92,10 @@ class TransportResponse:
     text: str = ""
 
 
-# A transport receives (method, url, headers, form_data, timeout_seconds).
+# A transport receives (method, url, headers, form_data, timeout_seconds)
+# and, for resumable file upload only, a ``body`` keyword with raw bytes.
 # Tests can inject a fake transport; production uses urllib below.
-Transport = Callable[
-    [str, str, Mapping[str, str], Optional[Mapping[str, str]], float],
-    TransportResponse,
-]
+Transport = Callable[..., TransportResponse]
 
 
 def _normalize_login_mode(value: Optional[str]) -> str:
@@ -207,6 +209,11 @@ def _redact_secret(text: str, secret: str) -> str:
         r"\1[REDACTED]",
         redacted,
     )
+    redacted = re.sub(
+        r"(?i)(authorization\s*[=:]\s*(?:oauth|bearer)\s+)[^\s&'\"]+",
+        r"\1[REDACTED]",
+        redacted,
+    )
     return redacted
 
 
@@ -298,14 +305,80 @@ def build_reel_container_payload(
     return payload
 
 
+def validate_video_file(path: "str | Path") -> Path:
+    """Validate a local MP4/MOV file for direct resumable upload."""
+
+    video_path = Path(path)
+    if video_path.suffix.lower() not in ALLOWED_VIDEO_EXTENSIONS:
+        raise InstagramValidationError("影片檔案必須是 .mp4 或 .mov")
+    if not video_path.is_file():
+        raise InstagramValidationError(f"找不到影片檔案：{video_path}")
+    size = video_path.stat().st_size
+    if size <= 0:
+        raise InstagramValidationError("影片檔案不可為空")
+    if size > MAX_VIDEO_FILE_BYTES:
+        raise InstagramValidationError("影片檔案不可超過 1 GB")
+    return video_path
+
+
+def build_resumable_container_payload(
+    *,
+    caption: str = "",
+    cover_url: Optional[str] = None,
+    ai_generated: bool = False,
+) -> dict[str, str]:
+    """Build the container payload for Meta's resumable-upload protocol.
+
+    ``share_to_feed`` is intentionally omitted: Meta does not list it among
+    the parameters supported on resumable-upload Reel containers.
+    """
+
+    payload: dict[str, str] = {
+        "media_type": "REELS",
+        "upload_type": "resumable",
+    }
+    caption = validate_caption(caption)
+    if caption:
+        payload["caption"] = caption
+    if cover_url:
+        payload["cover_url"] = validate_public_https_url(
+            cover_url, field_name="cover_url"
+        )
+    if ai_generated:
+        payload["is_ai_generated"] = "true"
+    return payload
+
+
+def validate_upload_uri(uri: str) -> str:
+    """Validate the rupload URI returned when opening an upload session."""
+
+    value = (uri or "").strip()
+    parsed = urllib.parse.urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    if (
+        parsed.scheme.lower() != "https"
+        or (parsed.hostname or "").rstrip(".").lower() != UPLOAD_HOST
+        or parsed.username
+        or parsed.password
+        or port is not None
+    ):
+        raise InstagramAPIError(
+            "Instagram API 回傳了非預期的上傳位址，已停止上傳"
+        )
+    return value
+
+
 def _urllib_transport(
     method: str,
     url: str,
     headers: Mapping[str, str],
     form_data: Optional[Mapping[str, str]],
     timeout_seconds: float,
+    body: Optional[bytes] = None,
 ) -> TransportResponse:
-    body = None
     request_headers = dict(headers)
     if form_data is not None:
         body = urllib.parse.urlencode(form_data).encode("utf-8")
@@ -618,6 +691,123 @@ class InstagramClient:
             "status_code": "PUBLISHED",
         }
 
+    def create_resumable_container(
+        self,
+        *,
+        caption: str = "",
+        cover_url: Optional[str] = None,
+        ai_generated: bool = False,
+    ) -> tuple[str, str]:
+        """Open a resumable-upload session; return (container_id, upload_uri)."""
+
+        payload = build_resumable_container_payload(
+            caption=caption,
+            cover_url=cover_url,
+            ai_generated=ai_generated,
+        )
+        user_id = urllib.parse.quote(self._require_user_id(), safe="")
+        data = self._request("POST", f"{user_id}/media", form_data=payload)
+        container_id = data.get("id")
+        uri = data.get("uri")
+        if not container_id or not uri:
+            raise InstagramAPIError(
+                "Instagram API 未回傳 resumable upload 的 container ID 或 uri"
+            )
+        return str(container_id), validate_upload_uri(str(uri))
+
+    def upload_video_bytes(self, upload_uri: str, video_path: "str | Path") -> None:
+        """POST the raw video bytes to Meta's rupload endpoint."""
+
+        path = validate_video_file(video_path)
+        uri = validate_upload_uri(upload_uri)
+        data = path.read_bytes()
+        headers = {
+            "Authorization": f"OAuth {self.config.access_token}",
+            "offset": "0",
+            "file_size": str(len(data)),
+            "Content-Type": "application/octet-stream",
+        }
+        try:
+            response = self._transport(
+                "POST",
+                uri,
+                headers,
+                None,
+                max(self.config.timeout_seconds, 300.0),
+                body=data,
+            )
+        except InstagramAPIError as exc:
+            raise InstagramAPIError(
+                _redact_secret(str(exc), self.config.access_token),
+                status_code=exc.status_code,
+                error_code=exc.error_code,
+                error_subcode=exc.error_subcode,
+                error_type=exc.error_type,
+            ) from None
+        payload = response.data or {}
+        error = payload.get("error") if isinstance(payload, Mapping) else None
+        if response.status_code >= 400 or isinstance(error, Mapping):
+            raise self._api_error(
+                response, error if isinstance(error, Mapping) else None
+            )
+
+    def get_media_permalink(self, media_id: str) -> Optional[str]:
+        """Best-effort permalink lookup; never blocks a completed publish."""
+
+        try:
+            data = self._request(
+                "GET",
+                urllib.parse.quote(str(media_id).strip(), safe=""),
+                params={"fields": "permalink"},
+            )
+        except InstagramError:
+            return None
+        permalink = data.get("permalink")
+        return str(permalink) if permalink else None
+
+    def publish_reel_file(
+        self,
+        *,
+        video_file: "str | Path",
+        caption: str = "",
+        cover_url: Optional[str] = None,
+        ai_generated: bool = False,
+        poll_interval_seconds: float = 10.0,
+        timeout_seconds: float = 300.0,
+    ) -> dict[str, str]:
+        """Upload a local MP4/MOV directly and publish it as a Reel.
+
+        The caller must already have completed human review.  Note that
+        ``share_to_feed`` is not sent on resumable-upload containers because
+        Meta does not list it as a supported parameter there.
+        """
+
+        path = validate_video_file(video_file)
+        container_id, upload_uri = self.create_resumable_container(
+            caption=caption,
+            cover_url=cover_url,
+            ai_generated=ai_generated,
+        )
+        self.upload_video_bytes(upload_uri, path)
+        status_data = self.wait_for_container(
+            container_id,
+            poll_interval_seconds=poll_interval_seconds,
+            timeout_seconds=timeout_seconds,
+        )
+        if str(status_data.get("status_code") or "").upper() == "PUBLISHED":
+            media_id = container_id
+        else:
+            media_id = self.publish_container(container_id)
+        result = {
+            "container_id": container_id,
+            "media_id": media_id,
+            "status_code": "PUBLISHED",
+        }
+        permalink = self.get_media_permalink(media_id)
+        if permalink:
+            result["permalink"] = permalink
+        return result
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -633,7 +823,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只驗證輸入並顯示 login mode/host 與 payload；不需 token、不連網",
     )
-    parser.add_argument("--video-url", help="Meta 可公開下載的 HTTPS 影片 URL")
+    source_group = parser.add_mutually_exclusive_group()
+    source_group.add_argument(
+        "--video-file",
+        type=Path,
+        help="本機 MP4/MOV 檔案路徑，以 resumable upload 直接上傳發布",
+    )
+    source_group.add_argument(
+        "--video-url", help="Meta 可公開下載的 HTTPS 影片 URL"
+    )
     caption_group = parser.add_mutually_exclusive_group()
     caption_group.add_argument("--caption", default="", help="Reel caption")
     caption_group.add_argument(
@@ -646,7 +844,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--share-to-feed",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="是否同時顯示於個人檔案 feed（預設：是；可用 --no-share-to-feed 關閉）",
+        help="是否同時顯示於個人檔案 feed（僅 --video-url 模式；直接上傳模式不送出此參數）",
     )
     parser.add_argument(
         "--ai-generated",
@@ -690,15 +888,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
 
         if args.dry_run:
-            if not args.video_url:
-                raise InstagramValidationError("--dry-run 需要 --video-url")
-            payload = build_reel_container_payload(
-                video_url=args.video_url,
-                caption=_read_caption(args),
-                cover_url=args.cover_url,
-                share_to_feed=args.share_to_feed,
-                ai_generated=args.ai_generated,
-            )
+            if not args.video_url and not args.video_file:
+                raise InstagramValidationError(
+                    "--dry-run 需要 --video-file 或 --video-url"
+                )
+            extra: dict[str, Any] = {}
+            if args.video_file:
+                video_path = validate_video_file(args.video_file)
+                payload = build_resumable_container_payload(
+                    caption=_read_caption(args),
+                    cover_url=args.cover_url,
+                    ai_generated=args.ai_generated,
+                )
+                extra = {
+                    "upload_mode": "resumable_file",
+                    "video_file": str(video_path),
+                    "file_size": video_path.stat().st_size,
+                }
+            else:
+                payload = build_reel_container_payload(
+                    video_url=args.video_url,
+                    caption=_read_caption(args),
+                    cover_url=args.cover_url,
+                    share_to_feed=args.share_to_feed,
+                    ai_generated=args.ai_generated,
+                )
+                extra = {"upload_mode": "video_url"}
             login_mode = _normalize_login_mode(
                 os.environ.get("INSTAGRAM_LOGIN_MODE")
             )
@@ -715,6 +930,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "login_mode": login_mode,
                         "api_host": api_host,
                         "container_payload": payload,
+                        **extra,
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -733,18 +949,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(dict(account), ensure_ascii=False, indent=2))
             return 0
 
-        if not args.video_url:
-            raise InstagramValidationError("發布 Reel 需要 --video-url")
+        if not args.video_url and not args.video_file:
+            raise InstagramValidationError(
+                "發布 Reel 需要 --video-file 或 --video-url"
+            )
         client = InstagramClient.from_env(require_user_id=True)
-        result = client.publish_reel(
-            video_url=args.video_url,
-            caption=_read_caption(args),
-            cover_url=args.cover_url,
-            share_to_feed=args.share_to_feed,
-            ai_generated=args.ai_generated,
-            poll_interval_seconds=args.poll_interval,
-            timeout_seconds=args.timeout,
-        )
+        if args.video_file:
+            result = client.publish_reel_file(
+                video_file=args.video_file,
+                caption=_read_caption(args),
+                cover_url=args.cover_url,
+                ai_generated=args.ai_generated,
+                poll_interval_seconds=args.poll_interval,
+                timeout_seconds=args.timeout,
+            )
+        else:
+            result = client.publish_reel(
+                video_url=args.video_url,
+                caption=_read_caption(args),
+                cover_url=args.cover_url,
+                share_to_feed=args.share_to_feed,
+                ai_generated=args.ai_generated,
+                poll_interval_seconds=args.poll_interval,
+                timeout_seconds=args.timeout,
+            )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (InstagramConfigError, InstagramValidationError) as exc:
