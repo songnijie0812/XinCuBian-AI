@@ -1,0 +1,122 @@
+name: Publish Instagram Reel
+
+# Manual only: publishing must remain behind the project's human-review gate.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = 只檢查帳號；publish = 發布 Reel"
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - publish
+      video_url:
+        description: "Meta 可公開下載的 HTTPS 影片 URL（publish 時必填）"
+        required: false
+        type: string
+      caption:
+        description: "Reel caption（publish 時使用）"
+        required: false
+        type: string
+      cover_url:
+        description: "選填：公開 HTTPS 封面圖片 URL"
+        required: false
+        type: string
+      share_to_feed:
+        description: "同時顯示於個人檔案 feed"
+        required: true
+        default: true
+        type: boolean
+      ai_generated:
+        description: "標示為 AI 生成內容（is_ai_generated）"
+        required: true
+        default: true
+        type: boolean
+      human_confirmed:
+        description: "我已人工確認影片、翻譯、來源與發布內容"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instagram-production
+  cancel-in-progress: false
+
+jobs:
+  instagram:
+    name: Instagram account check / Reel publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: instagram-production
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline Instagram publisher tests
+        run: python -m unittest -v test_instagram_publisher.py
+
+      - name: Require explicit human confirmation for publishing
+        if: ${{ inputs.mode == 'publish' && !inputs.human_confirmed }}
+        run: |
+          echo "::error::Publishing is blocked until human_confirmed is explicitly true."
+          exit 1
+
+      - name: Check Instagram account
+        if: ${{ inputs.mode == 'check' }}
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+        run: python instagram_publisher.py --check-account
+
+      - name: Publish human-approved Reel
+        if: ${{ inputs.mode == 'publish' }}
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          VIDEO_URL: ${{ inputs.video_url }}
+          CAPTION: ${{ inputs.caption }}
+          COVER_URL: ${{ inputs.cover_url }}
+          SHARE_TO_FEED: ${{ inputs.share_to_feed }}
+          AI_GENERATED: ${{ inputs.ai_generated }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${VIDEO_URL}" ]]; then
+            echo "::error::video_url is required in publish mode."
+            exit 1
+          fi
+
+          args=(
+            --video-url "${VIDEO_URL}"
+            --caption "${CAPTION}"
+            --poll-interval 10
+            --timeout 300
+          )
+
+          if [[ -n "${COVER_URL}" ]]; then
+            args+=(--cover-url "${COVER_URL}")
+          fi
+
+          if [[ "${SHARE_TO_FEED}" == "true" ]]; then
+            args+=(--share-to-feed)
+          else
+            args+=(--no-share-to-feed)
+          fi
+
+          if [[ "${AI_GENERATED}" == "true" ]]; then
+            args+=(--ai-generated)
+          fi
+
+          python instagram_publisher.py "${args[@]}"
