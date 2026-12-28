@@ -20,6 +20,7 @@
 - **角色與分鏡工作室**：建立角色設定、生成分鏡及參考圖片。
 - **長期角色記憶**：以本機 SQLite 保存虛構角色組合、外觀描述、說話者設定及使用紀錄。
 - **人工審核流程**：正式資訊內容須檢查證據、語言與風險；AI 不會代替管理者核准或發布。
+- **Instagram Reels 發布（選用）**：人工確認後，可透過 GitHub Actions 手動呼叫官方 Instagram API 發布至 `@xincubian.ai`；設定方式見 [Instagram 設定文件](docs/INSTAGRAM_SETUP.md)。
 
 ## 工作流程
 
@@ -29,6 +30,7 @@
 4. 產生影片企劃、腳本、分鏡與字幕初稿。
 5. 人工確認內容及風險提醒。
 6. 進入角色、圖片及後續影音製作流程。
+7. 選用：影片完成並再次人工確認後，透過 GitHub Actions 發布 Instagram Reel。
 
 **重要：** 搜尋排名、網域分類或 AI 產生的摘要都不代表每項主張已完成查證。涉及法律、醫療、居留、薪資或公共服務的資訊，應核對主管機關原文及適用對象，並由適當人員審核。
 
@@ -56,6 +58,8 @@
 | `visual_studio.py` | 角色、分鏡圖片及角色記憶介面 |
 | `character_memory.py` | 角色記憶庫 |
 | `media_engine.py` | 影音處理相關模組 |
+| `instagram_publisher.py` | 官方 Instagram API Reels 發布模組與 CLI |
+| `.github/workflows/publish-instagram-reel.yml` | 手動檢查帳號或發布已人工確認 Reel 的 workflow |
 
 ## 本機安裝
 
@@ -104,6 +108,7 @@ streamlit run app.py
 - 正式腳本仍須人工確認適用對象、來源原文、日期、翻譯及風險。
 - 角色記憶目前以本機 SQLite 為基礎；雲端持久化尚需額外設計及驗收。
 - 圖片生成、語音、影片合成及 MP4 匯出應逐項測試；本 README 不宣稱所有部署環境均已完成端到端驗收。
+- Instagram 發布模組已完成離線測試，但尚未以真實憑證進行 live 發布驗證；正式使用前須依 [Instagram 設定文件](docs/INSTAGRAM_SETUP.md) 完成 Meta App、GitHub Secrets 與 check mode。
 - 使用 OpenAI API 可能產生額外費用，請留意帳戶用量與模型可用性。
 
 ## 隱私與安全
