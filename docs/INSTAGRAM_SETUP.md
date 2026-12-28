@@ -1,7 +1,13 @@
 # Instagram Reels 發布設定
 
 本文件說明如何把新厝邊 AI 已完成人工審核的短影音，透過官方
-**Instagram API with Instagram Login** 發布到專案帳號 `@xincubian.ai`。
+**Instagram API with Unified Login** 發布到專案帳號 `@xincubian.ai`。
+
+2026-12-28 新建立的 Meta App「XinCuBian AI」在後台只提供
+**API setup with Unified login** 與 Facebook Login，不再提供 Instagram
+Login 設定。Instagram Login 僅保留給既有 App；本專案程式因此預設
+`INSTAGRAM_LOGIN_MODE=unified`，並保留
+`INSTAGRAM_LOGIN_MODE=instagram` 作為舊 App 相容模式。
 
 > 目前程式與 GitHub Actions workflow 已完成離線測試，但尚未使用真實
 > Instagram 憑證做 live 發布測試。第一次正式發布前，請先完成本文件的
@@ -19,7 +25,7 @@
 GitHub Actions（手動 workflow_dispatch）
         │  讀取 GitHub Secrets 中的 Instagram token
         ▼
-Instagram API（graph.instagram.com）
+Instagram API（Unified Login：graph.facebook.com）
         │  建立 Reels container → 等待處理完成 → media_publish
         ▼
 @xincubian.ai
@@ -29,8 +35,9 @@ Instagram API（graph.instagram.com）
 
 | 系統關係 | 用途 |
 |---|---|
-| Meta / Instagram OAuth ↔ `@xincubian.ai` | 取得特定 Instagram 專業帳號的操作授權 |
-| GitHub Actions ↔ GitHub Secrets | 在 workflow 執行時取得有效的 Instagram access token 與 user ID |
+| Business portfolio ↔ Meta App / `@xincubian.ai` | 讓 App 與 Instagram 專業帳號在同一商業資產組合下被授權管理 |
+| Unified Login configuration ↔ system user | 以 `instagram_basic`、`instagram_content_publish` 產生 Business Integration System User token |
+| GitHub Actions ↔ GitHub Secrets | 在 workflow 執行時取得 system-user token 與 Instagram user ID |
 | GitHub Actions ↔ Instagram API | 建立 media container、查詢處理狀態並發布 Reel |
 
 本專案的原則不變：**AI 不代替管理者核准或發布。** workflow 只能手動
@@ -41,8 +48,8 @@ Instagram API（graph.instagram.com）
 
 - Instagram 帳號必須是 Creator 或 Business 專業帳號。
   `@xincubian.ai` 已切換為 Creator 帳號，類別為「教育」。
-- 影片必須放在 Meta 可直接下載的公開 HTTPS URL。Instagram Login 的
-  content publishing 流程使用 `video_url`，不是把本機 MP4 直接上傳給
+- 影片必須放在 Meta 可直接下載的公開 HTTPS URL。Unified Login 的
+  content publishing 流程同樣使用 `video_url`，不是把本機 MP4 直接上傳給
   GitHub Actions 後再轉交 Instagram。
 - 影片 URL 在 container 處理完成前必須持續可下載。Google Drive 分享頁、
   需要登入的連結、本機 `localhost`、Streamlit 暫存檔路徑都不符合。
@@ -53,68 +60,101 @@ Instagram API（graph.instagram.com）
 URL 的服務。不要把尚未公開、含個資或未授權素材的影片放在可猜測的公開
 網址；發布完成且 Instagram 處理結束後，再依保存政策決定是否移除暫存檔。
 
-## 建立 Meta App 與 Instagram 授權
+## 建立 Meta App 與 Unified Login 授權
 
 Meta 後台的選單名稱可能隨版本調整。以下描述的是必須達成的設定結果，
 實際按鈕文字請以 Meta for Developers 當下畫面為準。
 
-1. 使用專案管理者的 Facebook / Meta 帳號登入
-   [Meta for Developers](https://developers.facebook.com/)，建立一個
-   **Business** 類型的 App。App 名稱可使用 `XinCuBian AI` 或專案正式名稱。
-2. 在 App 中加入 **Instagram** 產品，並設定
-   **Instagram API with Instagram Login**（畫面也可能稱為
-   Business Login for Instagram）。
-3. 設定 Instagram 登入所需的 redirect URI。即使第一版主要由管理者手動
-   取得 token，也應使用自己控制的 HTTPS 網址，不要使用來路不明的
-   第三方 callback 服務接收授權碼。
-4. 在 App roles / testers（或同等功能的名單）加入 `@xincubian.ai`
-   對應的 Instagram 帳號，並由該帳號接受邀請。只發布自己擁有或管理的
-   帳號時，Standard Access 通常足以進行開發與測試。
-5. 授權時只申請本專案需要的權限：
-   - `instagram_business_basic`
-   - `instagram_business_content_publish`
-6. 使用 `@xincubian.ai` 完成 Instagram OAuth 授權，取得 access token。
-   若後台提供直接產生 token 的功能，也必須確認 token 對應的是
-   `@xincubian.ai`，且包含上述權限。
-7. 將短期 token 換成長期（long-lived）token 後再存入 GitHub Secrets。
-   不要把 token 貼到聊天、Issue、程式碼、README 或 workflow YAML。
+1. 使用專案管理者的真實 Facebook / Meta 個人帳號登入
+   [Meta for Developers](https://developers.facebook.com/)，建立 App
+   「XinCuBian AI」。不要另外建立 XinCuBian 專屬的 Facebook 個人帳號；
+   App 應由管理者本人持有，之後身分驗證與救援才穩定。
+2. App use case 選擇 **Manage messaging and content on Instagram**，
+   並在 Instagram 設定中選擇 **API setup with Unified login**。新 App
+   不要選 Facebook Login，也不要期待後台出現 Instagram Login；後者只
+   保留給既有 App。
+3. Unified Login 需要 **business portfolio（商業資產組合）**。建立或
+   連結一個由管理者控制的 portfolio，確認 App 屬於／連結到該
+   portfolio，並把 Instagram 專業帳號 `@xincubian.ai` 加入或連結到
+   同一 portfolio。App、portfolio 與 IG 帳號不在同一管理範圍時，
+   token 即使產生成功也可能無法讀取或發布該帳號。
+4. 在 App roles / Instagram Testers 加入 `@xincubian.ai`。接著登入
+   Instagram 網頁版，前往 **Settings → Website permissions →
+   Apps and websites → Tester Invites**，接受 XinCuBian AI 的
+   tester 邀請。邀請未接受前，不要反覆產生 token 猜測問題。
+5. 在 Unified Login 建立 configuration，只勾選本專案需要的權限：
+   - `instagram_basic`
+   - `instagram_content_publish`
+
+   不要額外申請訊息、留言或廣告等未使用權限；權限越少，審核與外洩
+   風險越低。
+6. 選擇 **Business Integration System User** token。若後台提供
+   「does not expire／永不過期」選項，選該選項；實際是否提供與期限
+   以建立 configuration 當下畫面為準。產生 token 後，立即直接貼到
+   GitHub Secrets，不要貼到聊天、Issue、程式碼、README、截圖或
+   workflow YAML，也不要先存到一般筆記。
+7. 確認 configuration 授權的資產包含 `@xincubian.ai`。若後台要求
+   選擇 business portfolio、Instagram 帳號或 system user，三者必須
+   對應同一個專案管理範圍。
 
 ### 取得 Instagram user ID
 
 `INSTAGRAM_USER_ID` 是 API 使用的 Instagram user ID，不是使用者名稱
-`xincubian.ai`。取得 token 後，可用本專案的 check mode 查詢 `/me`：
+`xincubian.ai`。Unified Login 的 check mode 會直接讀取
+`GET /{INSTAGRAM_USER_ID}`，因此必須先從 Meta 後台取得 ID，不能像
+舊 Instagram Login 一樣只靠 `/me` 反查。
+
+可從下列位置取得，名稱可能隨後台版本調整：
+
+- App Dashboard 的 Instagram / Unified Login 設定頁所列帳號 ID；
+- business portfolio 中 `@xincubian.ai` 資產詳情；
+- 產生 token 的 configuration / system user 授權資產清單。
+
+把 ID 存入 GitHub Secret `INSTAGRAM_USER_ID` 後執行 check mode；
+輸出應包含 `id`、`username: xincubian.ai` 與帳號名稱。若 username
+不正確，立即停止，不要 publish。
+
+本機檢查時也需要同時設定 token 與 user ID：
 
 ```bash
-INSTAGRAM_ACCESS_TOKEN='只在本機安全環境設定，不要寫入檔案或聊天' \
-python instagram_publisher.py --check-account
+INSTAGRAM_LOGIN_MODE=unified INSTAGRAM_ACCESS_TOKEN='只在本機安全環境設定，不要寫入檔案或聊天' INSTAGRAM_USER_ID='從 Meta 後台取得的 ID' python instagram_publisher.py --check-account
 ```
 
-check mode 不需要先知道 user ID；輸出中的 `user_id` 即應存入
-`INSTAGRAM_USER_ID`，同時確認 `username` 是 `xincubian.ai`。在 shell
-直接輸入 token 可能留下命令紀錄；正式操作應優先使用 GitHub Secrets 與
-workflow 的 check mode，或使用不會記錄秘密的本機環境變數管理方式。
+在 shell 直接輸入 token 可能留下命令紀錄；正式操作應優先使用
+GitHub Secrets 與 workflow 的 check mode。
 
 ### Token 到期與更新
 
-Instagram long-lived token 不是永久憑證，通常約 60 天到期，實際期限以
-Meta 回傳與當下文件為準。本專案目前不會自動 refresh token，也不會自動
-改寫 GitHub Secrets，因此管理者必須：
+Unified Login system-user token 的期限取決於建立 configuration 時的
+選擇；若後台提供且已選「does not expire」，不適用舊 Instagram
+Login long-lived token 約 60 天 refresh 的流程。若選的是有限期限，
+必須在到期前重新產生 token、更新 GitHub Secrets，並重新執行 check
+mode。無論期限為何，權限被撤銷、portfolio 資產被移除、system user
+被停用或 App role 改變時，token 都可能失效。
 
-- 在 token 到期前依 Meta 流程 refresh 或重新授權；
-- 把新 token 更新到 GitHub Secrets；
-- 重新執行 workflow 的 check mode，確認帳號仍為 `@xincubian.ai`；
-- 若 token 已過期、權限被撤銷或帳號角色被移除，重新完成授權，不要改用
-  密碼登入、cookie 或非官方自動化工具繞過。
+不要改用 IG 密碼登入、cookie 或非官方自動化工具繞過授權。若懷疑
+token 外洩，立即在 Meta 後台撤銷／重新產生並更新 GitHub Secrets。
 
-建議在專案行事曆設定到期前提醒。不要等到正式發布當天才第一次檢查。
+### 舊 Instagram Login 相容模式
+
+只有既有 App 已設定 Instagram Login 時，才設定：
+
+```bash
+INSTAGRAM_LOGIN_MODE=instagram
+```
+
+此模式使用 `graph.instagram.com`，check mode 讀取 `/me`，權限名稱為
+`instagram_business_basic` 與 `instagram_business_content_publish`，
+long-lived token 通常約 60 天到期並需 refresh。新建立的
+「XinCuBian AI」App 不應使用此模式。
 
 ### App Review 與 Business Verification
 
-若只發布專案自己擁有或管理的 `@xincubian.ai`，通常可先用 Standard
-Access 與 App role / tester 完成串接。若未來要讓其他組織或一般使用者
-授權自己的 Instagram 帳號發布，Meta 可能要求 Advanced Access、
-App Review 與 Business Verification；在完成審核前，不要對外宣稱已支援
-第三方帳號發布。
+只發布專案自己擁有或管理、且已加入同一 business portfolio 的
+`@xincubian.ai` 時，通常可先以 Standard Access、tester 與 system
+user 完成串接。若未來要讓其他組織或一般使用者授權自己的 Instagram
+帳號發布，Meta 可能要求 Advanced Access、App Review 與 Business
+Verification；在完成審核前，不要對外宣稱已支援第三方帳號發布。
 
 ## 設定 GitHub Secrets 與 Environment
 
@@ -122,8 +162,8 @@ App Review 與 Business Verification；在完成審核前，不要對外宣稱�
 
 | Secret 名稱 | 內容 |
 |---|---|
-| `INSTAGRAM_ACCESS_TOKEN` | `@xincubian.ai` 的長期 Instagram access token |
-| `INSTAGRAM_USER_ID` | check mode `/me` 回傳的 Instagram user ID |
+| `INSTAGRAM_ACCESS_TOKEN` | Unified Login 產生的 Business Integration System User token |
+| `INSTAGRAM_USER_ID` | Meta 後台顯示的 `@xincubian.ai` Instagram user ID |
 
 workflow 使用名為 `instagram-production` 的 GitHub Environment。建議：
 
@@ -138,7 +178,10 @@ workflow 使用名為 `instagram-production` 的 GitHub Environment。建議：
    debug step。
 
 workflow 本身的權限只有 `contents: read`，並使用 concurrency guard，
-避免同時執行兩個 Instagram 發布工作。
+避免同時執行兩個 Instagram 發布工作。程式預設
+`INSTAGRAM_LOGIN_MODE=unified` 與 `graph.facebook.com`，因此既有
+workflow 不需新增 mode/host 欄位即可使用 Unified Login；不要把 token
+寫進 workflow YAML。
 
 ## 本機 dry-run
 
@@ -175,9 +218,10 @@ literal 與包含帳號密碼的媒體 URL。
 - `mode`：`check`
 - 其他欄位可留空或維持預設。
 
-check mode 會先執行離線 unit tests，再呼叫 Instagram `/me`。確認輸出
-的 `username` 是 `xincubian.ai` 後，才進行第一次發布。若帳號不正確，
-立即停止並檢查 token 來源，不要繼續 publish。
+check mode 會先執行離線 unit tests，再以 Unified Login token 讀取
+`GET /{INSTAGRAM_USER_ID}`。確認輸出的 `username` 是 `xincubian.ai`
+後，才進行第一次發布。若帳號不正確，立即停止並檢查 token、
+portfolio 資產與 user ID，不要繼續 publish。
 
 ### 2. 人工確認後執行 publish mode
 
@@ -223,8 +267,8 @@ AI info 標籤；關閉此欄位不保證不顯示標籤。
 | 症狀 | 可能原因與處理 |
 |---|---|
 | 缺少 `INSTAGRAM_ACCESS_TOKEN` 或 `INSTAGRAM_USER_ID` | GitHub Secrets 名稱錯誤、放在錯誤 Environment，或 workflow 未取得核准。 |
-| check mode 顯示其他 username | token 對應錯帳號。停止發布，重新以 `@xincubian.ai` 授權並更新 Secret。 |
-| OAuth / permission error | token 過期、權限不足、App role 被移除，或帳號不是專業帳號。重新授權並確認兩個必要權限。 |
+| check mode 顯示其他 username | user ID 或 token 授權資產錯誤。停止發布，檢查 business portfolio、`@xincubian.ai` 資產與 Secrets。 |
+| OAuth / permission error | token 過期或被撤銷、權限不足、tester 邀請未接受、App/portfolio 資產不一致，或帳號不是專業帳號。依序檢查 tester、configuration 的 `instagram_basic`／`instagram_content_publish` 與 system user。 |
 | container `ERROR` | Meta 無法下載影片、URL 需要登入、格式不支援或檔案損壞。先用無登入狀態測試 URL，再檢查影片規格。 |
 | 等待 container 逾時 | Meta 處理較慢或影片較大。先查 Instagram 是否已發布，不要直接重跑。 |
 | caption 太長 | 縮短到 2,200 字元以內。 |

@@ -1,8 +1,10 @@
 """Publish human-approved Reels through the official Instagram API.
 
-This module intentionally uses only the Python standard library.  It talks to
-the Instagram API with Instagram Login (``graph.instagram.com``) and expects a
-publicly reachable HTTPS ``video_url`` that Meta can download.
+This module intentionally uses only the Python standard library.  New Meta
+apps use Unified Login (``graph.facebook.com``) by default; existing apps can
+select the legacy Instagram Login host (``graph.instagram.com``) with
+``INSTAGRAM_LOGIN_MODE=instagram``.  Publishing expects a publicly reachable
+HTTPS ``video_url`` that Meta can download.
 
 The module never prints the access token.  Callers are responsible for the
 project's human-review gate: importing or constructing a client does not imply
@@ -27,7 +29,15 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 
 DEFAULT_API_VERSION = "v25.0"
-DEFAULT_BASE_URL = "https://graph.instagram.com"
+LOGIN_MODE_UNIFIED = "unified"
+LOGIN_MODE_INSTAGRAM = "instagram"
+DEFAULT_LOGIN_MODE = LOGIN_MODE_UNIFIED
+API_HOSTS_BY_LOGIN_MODE = {
+    LOGIN_MODE_UNIFIED: "graph.facebook.com",
+    LOGIN_MODE_INSTAGRAM: "graph.instagram.com",
+}
+ALLOWED_API_HOSTS = frozenset(API_HOSTS_BY_LOGIN_MODE.values())
+DEFAULT_BASE_URL = f"https://{API_HOSTS_BY_LOGIN_MODE[DEFAULT_LOGIN_MODE]}"
 MAX_CAPTION_LENGTH = 2200
 _API_VERSION_RE = re.compile(r"^v\d+\.\d+$")
 
@@ -86,13 +96,63 @@ Transport = Callable[
 ]
 
 
+def _normalize_login_mode(value: Optional[str]) -> str:
+    mode = (value or DEFAULT_LOGIN_MODE).strip().lower()
+    if mode not in API_HOSTS_BY_LOGIN_MODE:
+        raise InstagramConfigError(
+            "INSTAGRAM_LOGIN_MODE 必須是 unified 或 instagram"
+        )
+    return mode
+
+
+def _normalize_api_host(value: str) -> str:
+    """Return an allowed Meta Graph API host or raise a config error."""
+
+    raw = value.strip()
+    parsed = urllib.parse.urlsplit(raw if "://" in raw else f"https://{raw}")
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.username
+        or parsed.password
+        or port is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or host not in ALLOWED_API_HOSTS
+    ):
+        raise InstagramConfigError(
+            "INSTAGRAM_API_HOST 只能是 graph.facebook.com 或 "
+            "graph.instagram.com"
+        )
+    return host
+
+
 @dataclass(frozen=True)
 class InstagramConfig:
     access_token: str
     user_id: str = ""
     api_version: str = DEFAULT_API_VERSION
-    base_url: str = DEFAULT_BASE_URL
+    login_mode: str = DEFAULT_LOGIN_MODE
+    base_url: Optional[str] = None
     timeout_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        mode = _normalize_login_mode(self.login_mode)
+        object.__setattr__(self, "login_mode", mode)
+        if self.base_url:
+            host = _normalize_api_host(self.base_url)
+        else:
+            host = API_HOSTS_BY_LOGIN_MODE[mode]
+        object.__setattr__(self, "base_url", f"https://{host}")
+
+    @property
+    def api_host(self) -> str:
+        return urllib.parse.urlsplit(self.base_url or "").hostname or ""
 
     @classmethod
     def from_env(
@@ -105,6 +165,11 @@ class InstagramConfig:
         access_token = (env.get("INSTAGRAM_ACCESS_TOKEN") or "").strip()
         user_id = (env.get("INSTAGRAM_USER_ID") or "").strip()
         api_version = (env.get("INSTAGRAM_API_VERSION") or DEFAULT_API_VERSION).strip()
+        login_mode = _normalize_login_mode(env.get("INSTAGRAM_LOGIN_MODE"))
+        api_host = (env.get("INSTAGRAM_API_HOST") or "").strip()
+        base_url = (
+            f"https://{_normalize_api_host(api_host)}" if api_host else None
+        )
 
         missing = []
         if not access_token:
@@ -123,6 +188,8 @@ class InstagramConfig:
             access_token=access_token,
             user_id=user_id,
             api_version=api_version,
+            login_mode=login_mode,
+            base_url=base_url,
         )
 
 
@@ -283,7 +350,7 @@ def _parse_json_object(raw: str) -> Optional[Mapping[str, Any]]:
 
 
 class InstagramClient:
-    """Small client for the Instagram Login content-publishing flow."""
+    """Small client for Unified Login and legacy Instagram Login publishing."""
 
     def __init__(
         self,
@@ -297,6 +364,8 @@ class InstagramClient:
             raise InstagramConfigError("缺少必要的 Instagram 環境變數：INSTAGRAM_ACCESS_TOKEN")
         if not _API_VERSION_RE.fullmatch(config.api_version):
             raise InstagramConfigError("INSTAGRAM_API_VERSION 格式應類似 v25.0")
+        _normalize_login_mode(config.login_mode)
+        _normalize_api_host(config.base_url or "")
         self.config = config
         self._transport = transport or _urllib_transport
         self._sleep = sleep
@@ -331,7 +400,7 @@ class InstagramClient:
         form_data: Optional[Mapping[str, str]] = None,
     ) -> Mapping[str, Any]:
         url = (
-            self.config.base_url.rstrip("/")
+            (self.config.base_url or DEFAULT_BASE_URL).rstrip("/")
             + "/"
             + self.config.api_version
             + "/"
@@ -402,8 +471,20 @@ class InstagramClient:
         )
 
     def check_account(self) -> Mapping[str, Any]:
-        """Return basic information for the account that owns the token."""
+        """Return basic information for the configured Instagram account.
 
+        Unified Login system-user tokens are not tied to ``/me`` in the same
+        way as legacy Instagram Login tokens, so unified mode reads the IG
+        professional account node directly and requires its user ID.
+        """
+
+        if self.config.login_mode == LOGIN_MODE_UNIFIED:
+            user_id = urllib.parse.quote(self._require_user_id(), safe="")
+            return self._request(
+                "GET",
+                user_id,
+                params={"fields": "id,username,name"},
+            )
         return self._request(
             "GET",
             "me",
@@ -545,12 +626,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check-account",
         action="store_true",
-        help="只檢查 token 對應帳號，不建立或發布內容",
+        help="只檢查設定帳號（unified 需 INSTAGRAM_USER_ID），不建立或發布內容",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="只驗證輸入並顯示將送出的 payload；不需 token、不連網",
+        help="只驗證輸入並顯示 login mode/host 與 payload；不需 token、不連網",
     )
     parser.add_argument("--video-url", help="Meta 可公開下載的 HTTPS 影片 URL")
     caption_group = parser.add_mutually_exclusive_group()
@@ -618,9 +699,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 share_to_feed=args.share_to_feed,
                 ai_generated=args.ai_generated,
             )
+            login_mode = _normalize_login_mode(
+                os.environ.get("INSTAGRAM_LOGIN_MODE")
+            )
+            api_host_value = (os.environ.get("INSTAGRAM_API_HOST") or "").strip()
+            api_host = (
+                _normalize_api_host(api_host_value)
+                if api_host_value
+                else API_HOSTS_BY_LOGIN_MODE[login_mode]
+            )
             print(
                 json.dumps(
-                    {"dry_run": True, "container_payload": payload},
+                    {
+                        "dry_run": True,
+                        "login_mode": login_mode,
+                        "api_host": api_host,
+                        "container_payload": payload,
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -628,7 +723,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if args.check_account:
-            client = InstagramClient.from_env(require_user_id=False)
+            login_mode = _normalize_login_mode(
+                os.environ.get("INSTAGRAM_LOGIN_MODE")
+            )
+            client = InstagramClient.from_env(
+                require_user_id=login_mode == LOGIN_MODE_UNIFIED
+            )
             account = client.check_account()
             print(json.dumps(dict(account), ensure_ascii=False, indent=2))
             return 0

@@ -51,13 +51,14 @@ class FakeTransport:
         return self.responses.pop(0)
 
 
-def make_client(responses, **kwargs):
+def make_client(responses, login_mode="unified", user_id="123456789", **kwargs):
     transport = FakeTransport(responses)
     client = InstagramClient(
         InstagramConfig(
             access_token=FAKE_TOKEN,
-            user_id="123456789",
+            user_id=user_id,
             api_version="v25.0",
+            login_mode=login_mode,
         ),
         transport=transport,
         **kwargs,
@@ -108,6 +109,8 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         result = json.loads(stdout.getvalue())
         self.assertTrue(result["dry_run"])
+        self.assertEqual(result["login_mode"], "unified")
+        self.assertEqual(result["api_host"], "graph.facebook.com")
         self.assertEqual(
             result["container_payload"]["media_type"],
             "REELS",
@@ -120,15 +123,15 @@ class ValidationTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
-    def test_check_account_request(self):
+    def test_check_account_request_uses_unified_login_by_default(self):
         client, transport = make_client(
             [
                 TransportResponse(
                     200,
                     {
-                        "user_id": "123456789",
+                        "id": "123456789",
                         "username": "xincubian.ai",
-                        "account_type": "CREATOR",
+                        "name": "新厝邊 AI｜XinCuBian",
                     },
                 )
             ]
@@ -141,13 +144,47 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request["method"], "GET")
         self.assertEqual(
             request["url"],
-            "https://graph.instagram.com/v25.0/me?"
-            "fields=user_id%2Cusername%2Caccount_type",
+            "https://graph.facebook.com/v25.0/123456789?"
+            "fields=id%2Cusername%2Cname",
         )
         self.assertEqual(
             request["headers"]["Authorization"],
             f"Bearer {FAKE_TOKEN}",
         )
+
+    def test_check_account_legacy_instagram_login_uses_me(self):
+        client, transport = make_client(
+            [
+                TransportResponse(
+                    200,
+                    {
+                        "user_id": "123456789",
+                        "username": "xincubian.ai",
+                        "account_type": "CREATOR",
+                    },
+                )
+            ],
+            login_mode="instagram",
+            user_id="",
+        )
+
+        account = client.check_account()
+
+        self.assertEqual(account["username"], "xincubian.ai")
+        self.assertEqual(
+            transport.requests[0]["url"],
+            "https://graph.instagram.com/v25.0/me?"
+            "fields=user_id%2Cusername%2Caccount_type",
+        )
+
+    def test_unified_check_account_requires_user_id(self):
+        client, transport = make_client([], user_id="")
+
+        with self.assertRaisesRegex(
+            InstagramConfigError, "INSTAGRAM_USER_ID"
+        ):
+            client.check_account()
+        self.assertEqual(transport.requests, [])
 
     def test_create_container_request_shape(self):
         client, transport = make_client(
@@ -166,7 +203,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request["method"], "POST")
         self.assertEqual(
             request["url"],
-            "https://graph.instagram.com/v25.0/123456789/media",
+            "https://graph.facebook.com/v25.0/123456789/media",
         )
         self.assertEqual(
             request["form_data"],
@@ -294,7 +331,7 @@ class ClientTests(unittest.TestCase):
         )
         self.assertEqual(
             transport.requests[2]["url"],
-            "https://graph.instagram.com/v25.0/123456789/media_publish",
+            "https://graph.facebook.com/v25.0/123456789/media_publish",
         )
         self.assertEqual(
             transport.requests[2]["form_data"],
@@ -339,6 +376,75 @@ class ConfigurationTests(unittest.TestCase):
         message = str(raised.exception)
         self.assertIn("INSTAGRAM_ACCESS_TOKEN", message)
         self.assertIn("INSTAGRAM_USER_ID", message)
+
+    def test_login_mode_defaults_and_host_override(self):
+        unified = InstagramConfig.from_env(
+            {
+                "INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN,
+                "INSTAGRAM_USER_ID": "123456789",
+            }
+        )
+        self.assertEqual(unified.login_mode, "unified")
+        self.assertEqual(unified.base_url, "https://graph.facebook.com")
+        self.assertEqual(unified.api_host, "graph.facebook.com")
+
+        legacy = InstagramConfig.from_env(
+            {
+                "INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN,
+                "INSTAGRAM_LOGIN_MODE": "instagram",
+            },
+            require_user_id=False,
+        )
+        self.assertEqual(legacy.base_url, "https://graph.instagram.com")
+
+        overridden = InstagramConfig.from_env(
+            {
+                "INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN,
+                "INSTAGRAM_USER_ID": "123456789",
+                "INSTAGRAM_API_HOST": "graph.instagram.com",
+            }
+        )
+        self.assertEqual(overridden.login_mode, "unified")
+        self.assertEqual(overridden.base_url, "https://graph.instagram.com")
+
+    def test_invalid_login_mode_and_host_are_rejected(self):
+        with self.assertRaisesRegex(
+            InstagramConfigError, "INSTAGRAM_LOGIN_MODE"
+        ):
+            InstagramConfig.from_env(
+                {
+                    "INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN,
+                    "INSTAGRAM_USER_ID": "123456789",
+                    "INSTAGRAM_LOGIN_MODE": "facebook",
+                }
+            )
+
+        for host in [
+            "example.com",
+            "https://graph.facebook.com.evil.example",
+            "http://graph.facebook.com",
+            "https://graph.facebook.com/v25.0",
+        ]:
+            with self.subTest(host=host):
+                with self.assertRaisesRegex(
+                    InstagramConfigError, "INSTAGRAM_API_HOST"
+                ):
+                    InstagramConfig.from_env(
+                        {
+                            "INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN,
+                            "INSTAGRAM_USER_ID": "123456789",
+                            "INSTAGRAM_API_HOST": host,
+                        }
+                    )
+
+    def test_cli_unified_check_account_requires_user_id(self):
+        stderr = io.StringIO()
+        env = {"INSTAGRAM_ACCESS_TOKEN": FAKE_TOKEN}
+        with patch.dict(os.environ, env, clear=True), redirect_stderr(stderr):
+            exit_code = main(["--check-account"])
+
+        self.assertEqual(exit_code, 2)
+        self.assertIn("INSTAGRAM_USER_ID", stderr.getvalue())
 
     def test_cli_check_account_fails_closed_without_token(self):
         stderr = io.StringIO()

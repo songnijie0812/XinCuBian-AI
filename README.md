@@ -20,7 +20,7 @@
 - **角色與分鏡工作室**：建立角色設定、生成分鏡及參考圖片。
 - **長期角色記憶**：以本機 SQLite 保存虛構角色組合、外觀描述、說話者設定及使用紀錄。
 - **人工審核流程**：正式資訊內容須檢查證據、語言與風險；AI 不會代替管理者核准或發布。
-- **Instagram Reels 發布（選用）**：人工確認後，可透過 GitHub Actions 手動呼叫官方 Instagram API 發布至 `@xincubian.ai`；設定方式見 [Instagram 設定文件](docs/INSTAGRAM_SETUP.md)。
+- **Instagram Reels 發布（選用）**：人工確認後，可透過 GitHub Actions 手動呼叫官方 Instagram API（新 App 預設 Unified Login）發布至 `@xincubian.ai`；設定方式見 [Instagram 設定文件](docs/INSTAGRAM_SETUP.md)。
 
 ## 工作流程
 
