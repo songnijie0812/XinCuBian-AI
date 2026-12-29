@@ -7,6 +7,9 @@ access the network or use real credentials.
 import io
 import json
 import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch as mock_patch
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -21,8 +24,11 @@ from instagram_publisher import (
     InstagramValidationError,
     TransportResponse,
     build_reel_container_payload,
+    build_resumable_container_payload,
     main,
     validate_public_https_url,
+    validate_upload_uri,
+    validate_video_file,
 )
 
 
@@ -36,7 +42,7 @@ class FakeTransport:
         self.responses = list(responses)
         self.requests = []
 
-    def __call__(self, method, url, headers, form_data, timeout_seconds):
+    def __call__(self, method, url, headers, form_data, timeout_seconds, body=None):
         self.requests.append(
             {
                 "method": method,
@@ -44,6 +50,7 @@ class FakeTransport:
                 "headers": dict(headers),
                 "form_data": dict(form_data) if form_data is not None else None,
                 "timeout_seconds": timeout_seconds,
+                "body": body,
             }
         )
         if not self.responses:
@@ -453,6 +460,161 @@ class ConfigurationTests(unittest.TestCase):
 
         self.assertEqual(exit_code, 2)
         self.assertIn("INSTAGRAM_ACCESS_TOKEN", stderr.getvalue())
+
+
+class ResumableUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.video = Path(self.tmp.name) / "reel.mp4"
+        self.video.write_bytes(b"\x00\x00\x00\x18ftypmp42fake-video-bytes")
+
+    def test_validate_video_file(self):
+        self.assertEqual(validate_video_file(self.video), self.video)
+        with self.assertRaises(InstagramValidationError):
+            validate_video_file(Path(self.tmp.name) / "missing.mp4")
+        wrong = Path(self.tmp.name) / "reel.avi"
+        wrong.write_bytes(b"x")
+        with self.assertRaises(InstagramValidationError):
+            validate_video_file(wrong)
+        empty = Path(self.tmp.name) / "empty.mov"
+        empty.write_bytes(b"")
+        with self.assertRaises(InstagramValidationError):
+            validate_video_file(empty)
+
+    def test_validate_video_file_oversize(self):
+        big = Path(self.tmp.name) / "big.mp4"
+        big.write_bytes(b"x")
+        with mock_patch("instagram_publisher.MAX_VIDEO_FILE_BYTES", 0):
+            with self.assertRaises(InstagramValidationError):
+                validate_video_file(big)
+
+    def test_resumable_payload_omits_share_to_feed_and_video_url(self):
+        payload = build_resumable_container_payload(
+            caption="hi", cover_url=COVER_URL, ai_generated=True
+        )
+        self.assertEqual(
+            payload,
+            {
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": "hi",
+                "cover_url": COVER_URL,
+                "is_ai_generated": "true",
+            },
+        )
+
+    def test_upload_uri_host_validation(self):
+        good = "https://rupload.facebook.com/ig-api-upload/v25.0/123"
+        self.assertEqual(validate_upload_uri(good), good)
+        for bad in [
+            "https://evil.example.com/upload",
+            "http://rupload.facebook.com/upload",
+            "https://rupload.facebook.com.evil.example/upload",
+            "https://user:pass@rupload.facebook.com/upload",
+        ]:
+            with self.subTest(uri=bad):
+                with self.assertRaises(InstagramAPIError):
+                    validate_upload_uri(bad)
+
+    def test_publish_reel_file_flow(self):
+        client, transport = make_client(
+            [
+                TransportResponse(
+                    200,
+                    {
+                        "id": "container-9",
+                        "uri": "https://rupload.facebook.com/ig-api-upload/v25.0/container-9",
+                    },
+                ),
+                TransportResponse(200, {"success": True}),
+                TransportResponse(200, {"status_code": "FINISHED"}),
+                TransportResponse(200, {"id": "media-9"}),
+                TransportResponse(
+                    200, {"permalink": "https://www.instagram.com/reel/abc/"}
+                ),
+            ]
+        )
+        result = client.publish_reel_file(
+            video_file=self.video,
+            caption="直接上傳",
+            ai_generated=True,
+            poll_interval_seconds=1,
+            timeout_seconds=10,
+        )
+        self.assertEqual(result["media_id"], "media-9")
+        self.assertEqual(
+            result["permalink"], "https://www.instagram.com/reel/abc/"
+        )
+        create, upload = transport.requests[0], transport.requests[1]
+        self.assertEqual(create["form_data"]["upload_type"], "resumable")
+        self.assertNotIn("video_url", create["form_data"])
+        self.assertNotIn("share_to_feed", create["form_data"])
+        self.assertTrue(upload["url"].startswith("https://rupload.facebook.com/"))
+        self.assertEqual(
+            upload["headers"]["Authorization"], f"OAuth {FAKE_TOKEN}"
+        )
+        self.assertEqual(upload["headers"]["offset"], "0")
+        self.assertEqual(
+            upload["headers"]["file_size"], str(self.video.stat().st_size)
+        )
+        self.assertEqual(
+            upload["headers"]["Content-Type"], "application/octet-stream"
+        )
+        self.assertEqual(upload["body"], self.video.read_bytes())
+        self.assertIsNone(upload["form_data"])
+
+    def test_upload_error_redacts_token(self):
+        client, _transport = make_client(
+            [
+                TransportResponse(
+                    401,
+                    {
+                        "error": {
+                            "message": f"Authorization: OAuth {FAKE_TOKEN} rejected",
+                            "type": "OAuthException",
+                            "code": 190,
+                        }
+                    },
+                )
+            ]
+        )
+        with self.assertRaises(InstagramAPIError) as raised:
+            client.upload_video_bytes(
+                "https://rupload.facebook.com/ig-api-upload/v25.0/x",
+                self.video,
+            )
+        self.assertNotIn(FAKE_TOKEN, str(raised.exception))
+
+    def test_cli_video_file_and_url_are_mutually_exclusive(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                main(
+                    [
+                        "--dry-run",
+                        "--video-file",
+                        str(self.video),
+                        "--video-url",
+                        VIDEO_URL,
+                    ]
+                )
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_cli_dry_run_video_file(self):
+        stdout = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), redirect_stdout(stdout):
+            exit_code = main(
+                ["--dry-run", "--video-file", str(self.video), "--ai-generated"]
+            )
+        self.assertEqual(exit_code, 0)
+        result = json.loads(stdout.getvalue())
+        self.assertEqual(result["upload_mode"], "resumable_file")
+        self.assertEqual(result["file_size"], self.video.stat().st_size)
+        self.assertEqual(
+            result["container_payload"]["upload_type"], "resumable"
+        )
+        self.assertNotIn("access_token", stdout.getvalue())
 
 
 if __name__ == "__main__":
